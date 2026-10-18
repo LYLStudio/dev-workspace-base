@@ -9,7 +9,7 @@ WSL／Linux 機器都能重建，**不需要**修改系統設定，也**不需�
 > 工作區根目錄保持乾淨，避免與實際開發專案的專有檔案混淆。
 
 ```
-test-context/
+dev-workspace-base/
 ├── toolchain/        # 環境包腳本（獨立於專案代碼，隨工作區一起搬移）
 │   ├── setup.sh      # 一鍵安裝／更新全部 SDK 到 ./tools（幂等、支援 x64/arm64）
 │   ├── activate.sh   # source 之後目前 shell 使用工具鏈（可 deactivate）
@@ -63,10 +63,10 @@ cd tools/jdk && ln -sfn jdk-25.0.4.1+1 current   # 切回 25
 
 ```bash
 # 方式 A：整包拷貝（含 tools/）
-scp -r test-context/ user@newbox:~/
+scp -r dev-workspace-base/ user@newbox:~/
 
 # 方式 B：只拷貝來源，到新機器重建
-git clone <repo> && cd test-context && bash toolchain/setup.sh
+git clone <repo> && cd dev-workspace-base && bash toolchain/setup.sh
 ```
 
 ## 在終端機裡使用（不用 VS Code）
