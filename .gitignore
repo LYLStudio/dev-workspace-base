@@ -1,0 +1,25 @@
+# ---- Toolchain (large, re-downloadable via setup.sh) ----
+/tools/
+
+# ---- Build artifacts ----
+bin/
+obj/
+dist/
+out/
+target/
+*.o
+*.so
+node_modules/
+*.log
+
+# ---- OS / editor noise ----
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+
+# ---- Keep these explicit template files even if they look "empty" ----
+!sample/**/.gitkeep
+!.gitkeep

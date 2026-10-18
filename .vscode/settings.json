@@ -1,0 +1,40 @@
+{
+    // ============================================================
+    //  Portable toolchain (workspace-local, under ./tools)
+    //  所有終端機／擴充功能自動使用工作區內部的 SDK 版本，
+    //  優先於系統安裝的 dotnet / java / node，無需任何額外設定。
+    // ============================================================
+
+    // --- VS Code 整合終端機：注入 PATH 與 SDK 環境變數 ----------
+    "terminal.integrated.env.linux": {
+        "PATH": "${workspaceFolder}/tools/dotnet:${workspaceFolder}/tools/jdk/current/bin:${workspaceFolder}/tools/node/current/bin:${env:PATH}",
+        "JAVA_HOME": "${workspaceFolder}/tools/jdk/current",
+        "DOTNET_ROOT": "${workspaceFolder}/tools/dotnet",
+        "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
+        "NPM_CONFIG_PREFIX": "${workspaceFolder}/tools/node/current"
+    },
+    "terminal.integrated.env.osx": {
+        "PATH": "${workspaceFolder}/tools/dotnet:${workspaceFolder}/tools/jdk/current/bin:${workspaceFolder}/tools/node/current/bin:${env:PATH}",
+        "JAVA_HOME": "${workspaceFolder}/tools/jdk/current",
+        "DOTNET_ROOT": "${workspaceFolder}/tools/dotnet",
+        "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
+        "NPM_CONFIG_PREFIX": "${workspaceFolder}/tools/node/current"
+    },
+
+    // --- Java：將語言伺服器與編譯指向工作區 JDK（Temurin 25）-----
+    "java.home": "${workspaceFolder}/tools/jdk/current",
+    "java.jdt.ls.java.home": "${workspaceFolder}/tools/jdk/current",
+    "java.configuration.runtimes": [
+        {
+            "name": "JAVA_HOME",
+            "path": "${workspaceFolder}/tools/jdk/current",
+            "default": true
+        }
+    ],
+
+    // --- .NET：讓 C# 擴充功能／測試任務使用工作區 SDK ------------
+    "dotnet.preferCSharpExtension": true,
+
+    // --- Node：npm 預設局部安裝 ---------------------------------
+    "npm.globalInstall": false
+}

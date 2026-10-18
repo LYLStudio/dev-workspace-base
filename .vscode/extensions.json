@@ -1,0 +1,9 @@
+{
+    // 建議安裝的擴充功能（首次開啟工作區時 VS Code 會提示）
+    "recommendations": [
+        "ms-dotnettools.csharp",
+        "redhat.java",
+        "vscjava.vscode-maven",
+        "dbaeumer.vscode-eslint"
+    ]
+}
