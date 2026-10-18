@@ -1,16 +1,13 @@
 #!/usr/bin/env bash
-# verify.sh — Report the installed toolchain versions and a quick smoke test.
-# Run AFTER `source activate.sh`, or it will auto-activate first.
+# verify.sh — Report the installed toolchain versions (existence + versions).
+# Usage:    bash toolchain/verify.sh   (works with or without activate.sh;
+#          it checks absolute paths under <workspace>/tools)
 set -uo pipefail
 
+# This script lives in <workspace>/toolchain/; the workspace root is one level up.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-TOOLS="$SCRIPT_DIR/tools"
-
-if ! command -v dotnet >/dev/null 2>&1; then
-  # Not activated yet — load it for this subprocess check.
-  # (We re-run the checks against absolute paths below, so this is best-effort.)
-  true
-fi
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+TOOLS="$ROOT_DIR/tools"
 
 pass=0; fail=0
 report() { # $1=name $2=ok(0/1) $3=version
@@ -32,7 +29,7 @@ if [[ -x "$TOOLS/dotnet/dotnet" ]]; then
   sdk=$("$TOOLS/dotnet/dotnet" --list-sdks 2>/dev/null | tail -1)
   report ".NET SDK" 0 "$out (SDKs: $sdk)"
 else
-  report ".NET SDK" 1 "not installed (run: bash setup.sh)"
+  report ".NET SDK" 1 "not installed (run: bash toolchain/setup.sh)"
 fi
 
 # --- JDK ---
@@ -41,7 +38,7 @@ if [[ -x "$TOOLS/jdk/current/bin/java" ]]; then
   javac="$("$TOOLS/jdk/current/bin/javac" -version 2>&1)"
   report "JDK (Temurin)" 0 "$out | $javac"
 else
-  report "JDK (Temurin)" 1 "not installed (run: bash setup.sh)"
+  report "JDK (Temurin)" 1 "not installed (run: bash toolchain/setup.sh)"
 fi
 
 # --- Node.js ---
@@ -50,7 +47,7 @@ if [[ -x "$TOOLS/node/current/bin/node" ]]; then
   npmv="$("$TOOLS/node/current/bin/npm" --version 2>&1)"
   report "Node.js" 0 "$out (npm $npmv)"
 else
-  report "Node.js" 1 "not installed (run: bash setup.sh)"
+  report "Node.js" 1 "not installed (run: bash toolchain/setup.sh)"
 fi
 
 echo "--------------------------------------------------------------------"

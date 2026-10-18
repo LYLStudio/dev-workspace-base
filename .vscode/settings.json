@@ -22,19 +22,16 @@
     },
 
     // --- Java：將語言伺服器與編譯指向工作區 JDK（Temurin 25）-----
-    "java.home": "${workspaceFolder}/tools/jdk/current",
+    //  (java.home 已棄用，改用 java.jdt.ls.java.home)
     "java.jdt.ls.java.home": "${workspaceFolder}/tools/jdk/current",
     "java.configuration.runtimes": [
         {
-            "name": "JAVA_HOME",
+            "name": "JavaSE-25",
             "path": "${workspaceFolder}/tools/jdk/current",
             "default": true
         }
     ],
 
     // --- .NET：讓 C# 擴充功能／測試任務使用工作區 SDK ------------
-    "dotnet.preferCSharpExtension": true,
-
-    // --- Node：npm 預設局部安裝 ---------------------------------
-    "npm.globalInstall": false
+    "dotnet.preferCSharpExtension": true
 }

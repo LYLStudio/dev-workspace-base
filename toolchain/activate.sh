@@ -1,23 +1,24 @@
 # activate.sh — Load the portable toolchain into the CURRENT shell.
 #
-# Usage:   source activate.sh          (or: . ./activate.sh)
+# Usage:   source toolchain/activate.sh     (from the workspace root)
 #
 # This prepends the workspace-local toolchain to PATH and sets JAVA_HOME /
 # DOTNET_ROOT / NVM-style Node env. It never modifies ~/.bashrc, so the whole
-# workspace stays portable: copy the folder anywhere, then `source activate.sh`.
+# workspace stays portable: copy the folder anywhere, then `source toolchain/activate.sh`.
 #
 # To leave the environment: `deactivate`
 #
 set -o pipefail 2>/dev/null || true
 
-# Resolve workspace root from this file's location.
+# This script lives in <workspace>/toolchain/; the workspace root is one level up.
 if [[ -n "${BASH_SOURCE:-}" ]]; then
-  _PC_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  _PC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 elif [[ -n "${ZSH_VERSION:-}" ]]; then
-  _PC_ROOT="$(cd "$(dirname "${(%):-%N}")" && pwd)"
+  _PC_DIR="$(cd "$(dirname "${(%):-%N}")" && pwd)"
 else
-  _PC_ROOT="$(pwd)"
+  _PC_DIR="$(pwd)"
 fi
+_PC_ROOT="$(cd "$_PC_DIR/.." && pwd)"
 _PC_TOOLS="$_PC_ROOT/tools"
 
 # --- Deactivate a previously activated toolchain --------------------------
@@ -26,7 +27,7 @@ deactivate() {
   PATH="${PATH//$_PC_TOOLS\/dotnet\///}"
   PATH="${PATH//$_PC_TOOLS\/jdk\/current\/bin\///}"
   PATH="${PATH//$_PC_TOOLS\/node\/current\/bin\///}"
-  unset JAVA_HOME DOTNET_ROOT _PC_ROOT _PC_TOOLS
+  unset JAVA_HOME DOTNET_ROOT _PC_DIR _PC_ROOT _PC_TOOLS
   # Remove any "path (via portable-toolchain)" markers if present.
   export PATH
   unset -f deactivate 2>/dev/null || true
