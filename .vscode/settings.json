@@ -6,19 +6,26 @@
     // ============================================================
 
     // --- VS Code 整合終端機：注入 PATH 與 SDK 環境變數 ----------
+    // 注意：Python 的「目前 venv」由 tools/python/current 符號鏈接決定，
+    // 終端機內用 `venvswitch <name>` 切換；VS Code 端透過
+    // `python.defaultInterpreterPath` 預設指向同一個鏈接。
     "terminal.integrated.env.linux": {
-        "PATH": "${workspaceFolder}/tools/dotnet:${workspaceFolder}/tools/jdk/current/bin:${workspaceFolder}/tools/node/current/bin:${env:PATH}",
+        "PATH": "${workspaceFolder}/tools/uv/bin:${workspaceFolder}/tools/python/current/bin:${workspaceFolder}/tools/dotnet:${workspaceFolder}/tools/jdk/current/bin:${workspaceFolder}/tools/node/current/bin:${env:PATH}",
         "JAVA_HOME": "${workspaceFolder}/tools/jdk/current",
         "DOTNET_ROOT": "${workspaceFolder}/tools/dotnet",
         "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
-        "NPM_CONFIG_PREFIX": "${workspaceFolder}/tools/node/current"
+        "NPM_CONFIG_PREFIX": "${workspaceFolder}/tools/node/current",
+        "VIRTUAL_ENV": "${workspaceFolder}/tools/python/current",
+        "UV_PYTHON_INSTALL_DIR": "${workspaceFolder}/tools/python"
     },
     "terminal.integrated.env.osx": {
-        "PATH": "${workspaceFolder}/tools/dotnet:${workspaceFolder}/tools/jdk/current/bin:${workspaceFolder}/tools/node/current/bin:${env:PATH}",
+        "PATH": "${workspaceFolder}/tools/uv/bin:${workspaceFolder}/tools/python/current/bin:${workspaceFolder}/tools/dotnet:${workspaceFolder}/tools/jdk/current/bin:${workspaceFolder}/tools/node/current/bin:${env:PATH}",
         "JAVA_HOME": "${workspaceFolder}/tools/jdk/current",
         "DOTNET_ROOT": "${workspaceFolder}/tools/dotnet",
         "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
-        "NPM_CONFIG_PREFIX": "${workspaceFolder}/tools/node/current"
+        "NPM_CONFIG_PREFIX": "${workspaceFolder}/tools/node/current",
+        "VIRTUAL_ENV": "${workspaceFolder}/tools/python/current",
+        "UV_PYTHON_INSTALL_DIR": "${workspaceFolder}/tools/python"
     },
 
     // --- Java：將語言伺服器與編譯指向工作區 JDK（Temurin 25）-----
@@ -33,5 +40,11 @@
     ],
 
     // --- .NET：讓 C# 擴充功能／測試任務使用工作區 SDK ------------
-    "dotnet.preferCSharpExtension": true
+    "dotnet.preferCSharpExtension": true,
+
+    // --- Python：預設解譯器指向工作區 venv（tools/python/current）-------
+    // 用 `venvswitch <name>` 切換 venv 後，重新開啟終端機或執行
+    // "Python: Select Interpreter" 選取 tools/python/current/bin/python。
+    "python.defaultInterpreterPath": "${workspaceFolder}/tools/python/current/bin/python",
+    "python.terminal.activateEnvironment": true
 }

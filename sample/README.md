@@ -28,6 +28,22 @@ cd sample/node
 node hello.js
 ```
 
-> 三個命令中的 `dotnet` / `javac` / `java` / `node` 都應該解析到
+## Python (uv 管理)
+
+```bash
+cd sample/python
+python hello.py
+
+# 建立／切換虛擬環境（activate.sh 已提供以下指令）
+venvnew myproj            # 用預設 Python 建立名為 myproj 的 venv 並切換
+venvnew legacy 3.9        # 指定特定 Python 版本
+venvlist                  # 列出所有 venv（* 為目前啟用）
+venvswitch .venv          # 切回預設 venv
+uv pip install requests   # 向目前 venv 安裝套件
+```
+
+> 四組命令中的 `dotnet` / `javac` / `java` / `node` / `python` 都應該解析到
 > `../tools/` 底下的可攜式版本，而非系統安裝的版本。
-> 可用 `command -v dotnet java node` 快速確認。
+> 可用 `command -v dotnet java node python` 快速確認。
+> Python 的「目前 venv」由 `tools/python/current` 符號鏈接決定，
+> `venvswitch` 只重新指認該鏈接即可瞬間切換，不需重新下載。

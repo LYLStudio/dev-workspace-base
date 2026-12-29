@@ -4,6 +4,8 @@
         "ms-dotnettools.csharp",
         "redhat.java",
         "vscjava.vscode-maven",
-        "dbaeumer.vscode-eslint"
+        "dbaeumer.vscode-eslint",
+        "ms-python.python",
+        "ms-python.vscode-pylance"
     ]
 }

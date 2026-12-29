@@ -1,0 +1,4 @@
+# 故意保持空檔：示範如何用 `uv pip install -r requirements.txt` 加入套件。
+# 例如要安裝 requests：
+#   uv pip install requests
+#   echo "requests" >> requirements.txt
