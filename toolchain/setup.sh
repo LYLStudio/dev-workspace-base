@@ -83,16 +83,26 @@ Install a self-contained dev toolchain into <workspace>/tools.
   No arguments            install ALL tools (default)
   --help, -h, help        show this message
 
+Flags:
+  --check-updates, -u   Compare installed versions with upstream releases and
+                        report which tools are behind, then exit (no install)
+  --upgrade, -U         Same check, then FORCE-reinstall only the tools that
+                        are behind upstream
+
 Examples:
   bash toolchain/setup.sh                 # install everything
   bash toolchain/setup.sh jdk node        # only JDK and Node.js
   bash toolchain/setup.sh python          # only the Python/uv toolchain
+  bash toolchain/setup.sh --check-updates # am I behind upstream? (exit 1 if so)
+  bash toolchain/setup.sh --upgrade node  # auto-upgrade Node.js if behind
   FORCE=1 bash toolchain/setup.sh jdk     # force-clean reinstall of JDK
 
 Env overrides (optional):
   FORCE=1            Force a clean reinstall of the selected tools
   TOOLS="jdk,node"   Tool list as a comma-separated env var (CLI args win)
   OFFLINE=1          Skip downloads; only validate what is already present
+  CHECK_UPDATES=1    Env form of --check-updates
+  UPGRADE=1          Env form of --upgrade
   DOTNET_CHANNEL=    .NET channel (default 10.0)
   JDK_VERSION=       Temurin major line (default 25)
   NODE_VERSION=      Exact Node version, e.g. 26.12.0 (default: latest)
@@ -100,10 +110,14 @@ Env overrides (optional):
 EOF
 }
 
-# Early --help: print usage before doing any heavy work
+# Early flag scan: --help / --check-updates / --upgrade
+CHECK_UPDATES="${CHECK_UPDATES:-0}"
+UPGRADE="${UPGRADE:-0}"
 for _arg in "$@"; do
   case "$(printf '%s' "$_arg" | tr '[:upper:]' '[:lower:]')" in
     -h|--help|help) usage; exit 0 ;;
+    -u|--check-updates) CHECK_UPDATES=1 ;;
+    -U|--upgrade)       UPGRADE=1 ;;
   esac
 done
 
@@ -141,6 +155,9 @@ normalize_tool() {
 SELECTED_TOOLS=()
 if [[ $# -gt 0 ]]; then
   for arg in "$@"; do
+    case "$(printf '%s' "$arg" | tr '[:upper:]' '[:lower:]')" in
+      -u|--check-updates|-U|--upgrade|-h|--help) continue ;;
+    esac
     t="$(normalize_tool "$(printf '%s' "$arg" | tr '[:upper:]' '[:lower:]')")"
     case "$t" in
       help)
@@ -260,10 +277,14 @@ install_node() {
   if [[ -n "${NODE_VERSION:-}" ]]; then
     ver="v${NODE_VERSION#v}"
   else
-    LOG "Resolving latest Node.js version from nodejs.org..."
+    LOG "Resolving latest stable Node.js version from nodejs.org..."
     local njson; njson="$(mktemp)"
     curl -fsSL https://nodejs.org/dist/index.json -o "$njson"
-    ver="$(grep -oE '"version":"v[0-9.]+"' "$njson" | head -1 | sed 's/"version"://')"
+    # Prefer the newest STABLE entry (lts != false); index.json may list
+    # pre-releases first. Fall back to the first entry if none is stable.
+    ver="$(tr '}' '\n' < "$njson" | grep -E '"lts":"[^f]' \
+           | grep -oE '"version":"v[0-9.]+"' | head -1 | sed 's/"version"://')"
+    [[ -n "$ver" ]] || ver="$(grep -oE '"version":"v[0-9.]+"' "$njson" | head -1 | sed 's/"version"://')"
     rm -f "$njson"
     [[ -n "$ver" ]] || { ERR "Could not resolve latest Node version"; return 1; }
   fi
@@ -348,10 +369,209 @@ install_python() {
 }
 
 # ---------------------------------------------------------------------------
+# 6.5. Upstream comparison — detect tools that are behind upstream
+#      Resolves the LATEST upstream release for each installed tool and
+#      compares it with what is on disk. Prints a report; returns 1 if any
+#      selected tool is behind (so callers can use it in CI/conditionals).
+#      Used by:  --check-updates  (report only)
+#                --upgrade        (report + FORCE-reinstall laggards)
+# ---------------------------------------------------------------------------
+
+# --- Per-tool upstream resolvers (echo "version|label"; empty = unknown) ---
+upstream_dotnet() {
+  # releases.json exposes latest-sdk (SDK line) and latest-release (runtime);
+  # the security flag marks the newest release as a security patch.
+  local ch="${DOTNET_CHANNEL:-10.0}" j
+  j="$(curl -fsSL --max-time 15 "https://builds.dotnet.microsoft.com/dotnet/release-metadata/${ch}/releases.json" 2>/dev/null)" || return 1
+  local sdk rt sec
+  sdk="$(printf '%s' "$j" | sed -n 's/.*"latest-sdk": "\([^"]*\)".*/\1/p')"
+  rt="$(printf '%s' "$j" | sed -n 's/.*"latest-release": "\([^"]*\)".*/\1/p')"
+  sec="$(printf '%s' "$j" | sed -n 's/.*"latest-release-security": \(true\|false\).*/\1/p')"
+  [[ -n "$sdk" ]] || return 1
+  printf '%s | SDK %s (runtime %s%s)\n' "$ch" "$sdk" "$rt" "${sec:+  [security release]}"
+}
+
+upstream_jdk() {
+  local major="${JDK_VERSION:-25}" j ver
+  j="$(curl -fsSL --max-time 15 "https://api.adoptium.net/v3/assets/latest/${major}/hotspot?architecture=${ARCH}&image_type=jdk&os=linux" 2>/dev/null)" || return 1
+  ver="$(printf '%s' "$j" | sed -n 's/.*"semver": "\([^"]*\)".*/\1/p' | head -1)"
+  [[ -n "$ver" ]] || return 1
+  printf 'Temurin %s (major %s)\n' "$ver" "$major"
+}
+
+upstream_node() {
+  if [[ -n "${NODE_VERSION:-}" ]]; then
+    printf 'pinned %s (locked by NODE_VERSION)\n' "${NODE_VERSION#v}"; return 0
+  fi
+  # index.json entries: {"version":"vX.Y.Z","lts":"..."|false,...}
+  # First entry with "lts" (non-false) is the newest stable; fall back to #1.
+  local j ver
+  j="$(curl -fsSL --max-time 15 https://nodejs.org/dist/index.json 2>/dev/null)" || return 1
+  ver="$(printf '%s' "$j" | tr '}' '\n' \
+        | grep -E '"lts":"[^f]' \
+        | grep -oE '"version": *"v[0-9.]+"' | head -1 | sed 's/.*"v\([0-9.]*\)".*/\1/')"
+  [[ -n "$ver" ]] || ver="$(printf '%s' "$j" | grep -oE '"version": *"v[0-9.]+"' | head -1 | sed 's/.*"v\([0-9.]*\)".*/\1/')"
+  [[ -n "$ver" ]] || return 1
+  printf 'v%s (stable)\n' "$ver"
+}
+
+upstream_python() {
+  if [[ -n "${PYTHON_VERSION:-}" ]]; then
+    printf 'pinned %s (locked by PYTHON_VERSION)\n' "${PYTHON_VERSION}"; return 0
+  fi
+  # python.org API filters are unreliable (version field is numeric); fetch
+  # all releases and pick the 3.13.x entry with the newest release_date.
+  local j ver
+  j="$(curl -fsSL --max-time 20 "https://www.python.org/api/v2/downloads/release/?ordering=-upload_date" 2>/dev/null)" || return 1
+  ver="$(printf '%s' "$j" | tr '}' '\n' \
+         | grep -E '"name":"Python 3\.13\.[0-9]+"' \
+         | grep -oE '"name":"Python 3\.13\.[0-9]+"|"release_date":"[^"]+"' \
+         | paste - - | sort -t'"' -k5 | tail -1 \
+         | sed -n 's/.*"name":"Python \([^"]*\)".*/\1/p')"
+  [[ -n "$ver" ]] || return 1
+  printf 'CPython %s\n' "$ver"
+}
+
+# --- Compare one tool; sets globals C_INSTALLED / C_UPSTREAM / C_STATUS ---
+# C_STATUS: "ok" | "behind" | "unknown" | "absent"
+compare_tool() {
+  local t="$1" inst="" up=""
+  C_STATUS="unknown"
+  case "$t" in
+    dotnet)
+      [[ -x "$TOOLS_DIR/dotnet/dotnet" ]] && inst="$("$TOOLS_DIR/dotnet/dotnet" --version 2>/dev/null)"
+      up="$(upstream_dotnet 2>/dev/null)" || up=""
+      ;;
+    jdk)
+      [[ -x "$TOOLS_DIR/jdk/current/bin/java" ]] && inst="$("$TOOLS_DIR/jdk/current/bin/java" -version 2>&1 | head -1)"
+      up="$(upstream_jdk 2>/dev/null)" || up=""
+      ;;
+    node)
+      [[ -x "$TOOLS_DIR/node/current/bin/node" ]] && inst="$("$TOOLS_DIR/node/current/bin/node" --version 2>/dev/null)"
+      up="$(upstream_node 2>/dev/null)" || up=""
+      ;;
+    python)
+      [[ -x "$TOOLS_DIR/python/current/bin/python" ]] && inst="$("$TOOLS_DIR/python/current/bin/python" --version 2>&1)"
+      up="$(upstream_python 2>/dev/null)" || up=""
+      ;;
+  esac
+  [[ -z "$inst" ]] && { C_STATUS="absent"; C_INSTALLED="(not installed)"; C_UPSTREAM="$up"; return 0; }
+  [[ -z "$up"   ]] && { C_STATUS="unknown"; C_INSTALLED="$inst"; C_UPSTREAM="(upstream query failed)"; return 0; }
+  C_INSTALLED="$inst"; C_UPSTREAM="$up"
+  case "$t" in
+    dotnet)
+      # installed vs latest runtime (channel minor): compare X.Y.Z numerically
+      local cur minor
+      minor="$(printf '%s' "$inst" | sed 's/^\([0-9]*\.[0-9]*\)\..*/\1/')"
+      local upminor
+      upminor="$(printf '%s' "$up" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+      if [[ -n "$upminor" ]]; then
+        cur="${inst% *}"
+        # behind  ⇔  installed < upstream  ⇔  sort puts installed first
+        [[ "$(printf '%s\n%s\n' "$cur" "$upminor" | sort -V | head -1)" == "$cur" && "$cur" != "$upminor" ]] \
+          && C_STATUS="behind" || C_STATUS="ok"
+      fi ;;
+    jdk)
+      local cv uvv
+      cv="$(printf '%s' "$inst" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+      uvv="$(printf '%s' "$up"   | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+      if [[ -n "$cv" && -n "$uvv" ]]; then
+        [[ "$(printf '%s\n%s\n' "$cv" "$uvv" | sort -V | head -1)" == "$cv" && "$cv" != "$uvv" ]] \
+          && C_STATUS="behind" || C_STATUS="ok"
+      fi ;;
+    node)
+      local cv uvv
+      cv="$(printf '%s' "$inst" | sed 's/^v//' | tr -d ' ')"
+      uvv="$(printf '%s' "$up"   | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+      if [[ -n "$cv" && -n "$uvv" ]]; then
+        [[ "$(printf '%s\n%s\n' "$cv" "$uvv" | sort -V | head -1)" == "$cv" && "$cv" != "$uvv" ]] \
+          && C_STATUS="behind" || C_STATUS="ok"
+      fi ;;
+    python)
+      local cv uvv
+      cv="$(printf '%s' "$inst" | grep -oE '3\.[0-9]+\.[0-9]+' | head -1)"
+      uvv="$(printf '%s' "$up"   | grep -oE '3\.[0-9]+\.[0-9]+' | head -1)"
+      if [[ -n "$cv" && -n "$uvv" ]]; then
+        [[ "$(printf '%s\n%s\n' "$cv" "$uvv" | sort -V | head -1)" == "$cv" && "$cv" != "$uvv" ]] \
+          && C_STATUS="behind" || C_STATUS="ok"
+      fi ;;
+  esac
+}
+
+# --- Report all selected tools; returns 1 if any is behind/absent ---
+check_updates() {
+  echo
+  printf '\033[1m Upstream version check  (%s)\033[0m\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  local t lag=()
+  for t in "${SELECTED_TOOLS[@]}"; do
+    compare_tool "$t"
+    case "$C_STATUS" in
+      ok)      printf '  \033[1;32m✔\033[0m %-8s installed: %s\n          latest:    %s\n' "$t" "$C_INSTALLED" "$C_UPSTREAM" ;;
+      behind)  printf '  \033[1;31m✘\033[0m %-8s installed: %s\n          latest:    %s   <- BEHIND UPSTREAM\n' "$t" "$C_INSTALLED" "$C_UPSTREAM"; lag+=("$t") ;;
+      unknown) printf '  \033[1;33m?\033[0m %-8s installed: %s\n          latest:    %s   <- could not verify upstream\n' "$t" "$C_INSTALLED" "$C_UPSTREAM" ;;
+      absent)  printf '  \033[1;33m?\033[0m %-8s installed: %s\n          latest:    %s   <- not installed here\n' "$t" "$C_INSTALLED" "$C_UPSTREAM"; lag+=("$t") ;;
+    esac
+  done
+  if [[ ${#lag[@]} -eq 0 ]]; then
+    echo
+    OK "All selected tools are up to date with upstream."
+    return 0
+  fi
+  echo
+  LOG "${#lag[@]} tool(s) lagging upstream: ${lag[*]}"
+  if [[ "${UPGRADE:-0}" == "1" ]]; then
+    LOG "--upgrade: force-reinstalling ${lag[*]}..."
+    FORCE=1 run_installs_for "${lag[@]}"
+    # Re-verify after the upgrade so the outcome is visible.
+    check_updates_quiet
+    return $?
+  fi
+  LOG "To fix, run:  FORCE=1 bash toolchain/setup.sh ${lag[*]}"
+  return 1
+}
+
+# Silent re-check after --upgrade: prints the table once more, returns 1 if
+# any selected tool is still behind (covers offline installs, pinned versions).
+check_updates_quiet() {
+  local t still=0
+  for t in "${SELECTED_TOOLS[@]}"; do
+    compare_tool "$t"
+    if [[ "$C_STATUS" == "behind" || "$C_STATUS" == "absent" ]]; then
+      printf '  \033[1;31m✘\033[0m %-8s still %s: %s (latest: %s)\n' "$t" "$C_STATUS" "$C_INSTALLED" "$C_UPSTREAM"
+      still=1
+    fi
+  done
+  [[ "$still" -eq 1 ]] && return 1 || return 0
+}
+
+# Helper: run only the install functions for the given tool list
+run_installs_for() {
+  local t
+  for t in "$@"; do
+    case "$t" in
+      dotnet) install_dotnet ;;
+      jdk)    install_jdk ;;
+      node)   install_node ;;
+      python) install_python ;;
+    esac
+  done
+}
+
+# ---------------------------------------------------------------------------
 # 7. Run selected tools (unless OFFLINE), then rewrite the manifest
 # ---------------------------------------------------------------------------
 if [[ "${OFFLINE:-0}" == "1" ]]; then
   WARN "OFFLINE=1 — skipping downloads. Only validating existing installs."
+fi
+
+# --- --check-updates / --upgrade: report (and optionally upgrade), then exit ---
+if [[ "${CHECK_UPDATES:-0}" == "1" || "${UPGRADE:-0}" == "1" ]]; then
+  if [[ "${OFFLINE:-0}" == "1" ]]; then
+    ERR "--check-updates/--upgrade need network access; OFFLINE=1 is set."
+    exit 2
+  fi
+  check_updates
+  exit $?
 fi
 
 if [[ "${OFFLINE:-0}" != "1" ]]; then

@@ -42,6 +42,27 @@ bash toolchain/verify.sh python  # 或只驗證其中一套
 > 工具名稱別名：`java` → jdk、`py`/`uv` → python、`net` → dotnet；
 > `bash toolchain/setup.sh --help` 可看完整說明。
 
+## 弱點風險管理：追蹤上游最新版本
+
+安裝時 `setup.sh` 一律解析各上游的**最新穩定版**（.NET 最新 GA SDK、
+Temurin 最新 LTS、Node.js 最新 stable、CPython 3.13 最新點版），因此
+「新安裝」即已包含當時所有已發布的安全修補。但已安裝的版本不會自動
+跟隨上游更新，可用內建的比對功能定期健檢：
+
+```bash
+bash toolchain/setup.sh --check-updates           # 比對全部工具鏈 vs 上游
+bash toolchain/setup.sh --check-updates node      # 只比對 Node.js
+bash toolchain/setup.sh --upgrade                 # 比對後自動強制升級落後者
+bash toolchain/verify.sh --check-updates          # verify 亦可附帶比對
+```
+
+- 報表中 **✘ BEHIND UPSTREAM** 表示已安裝版本落後上游最新版（常見於
+  上游發布安全修補之後），exit code 為 1，可用於 CI 守門；
+- **✔** 表示與上游一致；**? could not verify** 表示上游查詢失敗（離線等）；
+- `--upgrade` 僅對落後的工具 `FORCE` 重裝，其他不受影響；
+- 落後時建議動作：`FORCE=1 bash toolchain/setup.sh <tool>` 重裝後重跑
+  `--check-updates` 確認。
+
 VS Code 使用者：**什麼都不用做**。`.vscode/settings.json` 已將
 `PATH`／`JAVA_HOME`／`DOTNET_ROOT`／`VIRTUAL_ENV`／`UV_PYTHON_INSTALL_DIR`
 注入整合終端機，並把 Java 語言伺服器（`java.jdt.ls.java.home`）指向工作區 JDK、

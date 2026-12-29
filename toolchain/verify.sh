@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # verify.sh — Report the installed toolchain versions (existence + versions).
-# Usage:    bash toolchain/verify.sh [tool ...]
+# Usage:    bash toolchain/verify.sh [tool ...] [--check-updates]
 #          tool is one of: dotnet|jdk|node|python  (aliases: java, py, net)
 #          e.g.  bash toolchain/verify.sh jdk python
 #          No arguments → verify everything.
+#          --check-updates  Also compare installed versions against upstream
+#                           releases (network required; exit 1 if behind).
 set -uo pipefail
 
 # This script lives in <workspace>/toolchain/; the workspace root is one level up.
@@ -34,8 +36,12 @@ normalize_tool() {
     *) echo "unknown" ;;
   esac
 }
+CHECK_UPDATES=0
 SELECTED=()
 for arg in "$@"; do
+  case "$(printf '%s' "$arg" | tr '[:upper:]' '[:lower:]')" in
+    -u|--check-updates) CHECK_UPDATES=1; continue ;;
+  esac
   t="$(normalize_tool "$(printf '%s' "$arg" | tr '[:upper:]' '[:lower:]')")"
   case "$t" in
     all) SELECTED=("${ALL_TOOLS[@]}"); break ;;
@@ -104,6 +110,19 @@ if [[ " ${SELECTED[*]} " == *" python "* ]]; then
     report "uv (Python manager)" 0 "$("$TOOLS/uv/bin/uv" --version 2>&1)"
   else
     report "uv (Python manager)" 1 "not installed (run: bash toolchain/setup.sh python)"
+  fi
+fi
+
+# --- Optional: upstream comparison (delegates to setup.sh) ---------------
+if [[ "${CHECK_UPDATES}" == "1" ]]; then
+  # Pass the same tool list so the comparison is scoped identically.
+  if bash "${SCRIPT_DIR}/setup.sh" --check-updates "${SELECTED[@]}"; then
+    :
+  else
+    echo
+    printf '\033[1;31m Upstream check: at least one tool is behind.\033[0m'
+    echo " Suggested: bash toolchain/setup.sh --upgrade ${SELECTED[*]}"
+    exit 1
   fi
 fi
 
