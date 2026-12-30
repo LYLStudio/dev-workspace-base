@@ -30,11 +30,16 @@
 
     // --- Java：將語言伺服器與編譯指向工作區 JDK（Temurin 25）-----
     //  (java.home 已棄用，改用 java.jdt.ls.java.home)
-    "java.jdt.ls.java.home": "${workspaceFolder}/tools/jdk/current",
+    //  注意：redhat.java 讀取 java.jdt.ls.java.home / java.configuration.runtimes
+    //  時只會展開「~/」變數（→ $HOME），不認得 ${workspaceFolder}；後者會
+    //  被當成字面路徑而報 "points to a missing or inaccessible folder"。
+    //  因此用 ~/ 形式：同一台機器搬移目錄或換用戶帳號皆可正常解析，
+    //  僅跨機器（$HOME 不同）才需同步修改字串。
+    "java.jdt.ls.java.home": "~/dev-workspace-base/tools/jdk/current",
     "java.configuration.runtimes": [
         {
             "name": "JavaSE-25",
-            "path": "${workspaceFolder}/tools/jdk/current",
+            "path": "~/dev-workspace-base/tools/jdk/current",
             "default": true
         }
     ],
