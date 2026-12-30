@@ -43,7 +43,7 @@ uv pip install requests   # 向目前 venv 安裝套件
 ```
 
 > 四組命令中的 `dotnet` / `javac` / `java` / `node` / `python` 都應該解析到
-> `../tools/` 底下的可攜式版本，而非系統安裝的版本。
+> `~/.devtoolchain/` 底下的可攜式版本，而非系統安裝的版本。
 > 可用 `command -v dotnet java node python` 快速確認。
-> Python 的「目前 venv」由 `tools/python/current` 符號鏈接決定，
+> Python 的「目前 venv」由 `~/.devtoolchain/python/current` 符號鏈接決定，
 > `venvswitch` 只重新指認該鏈接即可瞬間切換，不需重新下載。

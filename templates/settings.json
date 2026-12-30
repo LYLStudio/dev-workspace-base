@@ -1,0 +1,56 @@
+{
+    // ============================================================
+    //  共享工具鏈設定 — 新專案初始化模板
+    //
+    //  用法：複製本檔案到 <new-project>/.vscode/settings.json
+    //        該專案即自動使用 ~/.devtoolchain 下的 SDK（Java/Node/
+    //        Python/.NET），無需任何專案專屬路徑。
+    //
+    //  前提（一次）：bash toolchain/setup.sh
+    // ============================================================
+
+    // --- VS Code 整合終端機：注入 PATH 與 SDK 環境變數 ----------
+    //  注意：VS Code 核心支援 ${env:HOME} 變數替換，因此終端機環境
+    //  統一用 ${env:HOME}/.devtoolchain/... 寫法。
+    "terminal.integrated.env.linux": {
+        "PATH": "${env:HOME}/.devtoolchain/uv/bin:${env:HOME}/.devtoolchain/python/current/bin:${env:HOME}/.devtoolchain/dotnet:${env:HOME}/.devtoolchain/jdk/current/bin:${env:HOME}/.devtoolchain/node/current/bin:${env:PATH}",
+        "JAVA_HOME": "${env:HOME}/.devtoolchain/jdk/current",
+        "DOTNET_ROOT": "${env:HOME}/.devtoolchain/dotnet",
+        "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
+        "NPM_CONFIG_PREFIX": "${env:HOME}/.devtoolchain/node/current",
+        "VIRTUAL_ENV": "${env:HOME}/.devtoolchain/python/current",
+        "UV_PYTHON_INSTALL_DIR": "${env:HOME}/.devtoolchain/python"
+    },
+    "terminal.integrated.env.osx": {
+        "PATH": "${env:HOME}/.devtoolchain/uv/bin:${env:HOME}/.devtoolchain/python/current/bin:${env:HOME}/.devtoolchain/dotnet:${env:HOME}/.devtoolchain/jdk/current/bin:${env:HOME}/.devtoolchain/node/current/bin:${env:PATH}",
+        "JAVA_HOME": "${env:HOME}/.devtoolchain/jdk/current",
+        "DOTNET_ROOT": "${env:HOME}/.devtoolchain/dotnet",
+        "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
+        "NPM_CONFIG_PREFIX": "${env:HOME}/.devtoolchain/node/current",
+        "VIRTUAL_ENV": "${env:HOME}/.devtoolchain/python/current",
+        "UV_PYTHON_INSTALL_DIR": "${env:HOME}/.devtoolchain/python"
+    },
+
+    // --- Java：將語言伺服器與編譯指向共享 JDK（Temurin 25）-----
+    //  (java.home 已棄用，改用 java.jdt.ls.java.home)
+    //  注意：redhat.java 擴充功能自己解析路徑時只認得「~/」變數（→ $HOME），
+    //  不認得 ${workspaceFolder} 或 ${env:HOME}；後者會被當字面路徑而報
+    //  "points to a missing or inaccessible folder"。因此這組必須用 ~/ 形式。
+    "java.jdt.ls.java.home": "~/.devtoolchain/jdk/current",
+    "java.configuration.runtimes": [
+        {
+            "name": "JavaSE-25",
+            "path": "~/.devtoolchain/jdk/current",
+            "default": true
+        }
+    ],
+
+    // --- .NET：讓 C# 擴充功能／測試任務使用共享 SDK ------------
+    "dotnet.preferCSharpExtension": true,
+
+    // --- Python：預設解譯器指向共享 venv（python/current）-----
+    //  用 `venvswitch <name>` 切換 venv 後，重新開啟終端機或執行
+    //  "Python: Select Interpreter" 選取 python/current/bin/python。
+    "python.defaultInterpreterPath": "${env:HOME}/.devtoolchain/python/current/bin/python",
+    "python.terminal.activateEnvironment": true
+}

@@ -1,32 +1,37 @@
 # 可攜式基礎開發環境（WSL2 / Linux + VS Code）
 
-把工作區內部的 **dotnet 10 SDK**、**JDK 25（Eclipse Temurin，商業友善）**、
+把 **dotnet 10 SDK**、**JDK 25（Eclipse Temurin，商業友善）**、
 **Node.js（最新穩定版）**、**Python（uv 管理、自包含、支援 venv 快速切換）**
-全部安裝在 `./tools/` 下，整個資料夾拷貝到任何 WSL／Linux 機器都能重建，
-**不需要**修改系統設定，也**不需要**在 VS Code 做任何複雜加工——打開工作區即用。
+安裝到**使用者層共享目錄** `~/.devtoolchain`（可用 `DEVTOOLCHAIN_HOME` 覆寫），
+**同一台機器上的所有專案共用同一份工具鏈**，無需重複下載；
+新機器跑一次 `bash toolchain/setup.sh` 即可重建，
+**不需要**修改系統設定，也**不需要**在 VS Code 做任何複雜加工。
 
-> 環境包的資產只集中在兩個地方：`toolchain/`（腳本）與 `tools/`（SDK 實體），
-> 工作區根目錄保持乾淨，避免與實際開發專案的專有檔案混淆。
+> 環境包的資產分兩層：
+> - `toolchain/`（腳本，隨任一專案複製即可用）
+> - `~/.devtoolchain/`（SDK 實體，一次安裝、跨專案共用，不進 git）
 
 ```
-dev-workspace-base/
-├── toolchain/        # 環境包腳本（獨立於專案代碼，隨工作區一起搬移）
-│   ├── setup.sh      # 一鍵安裝／更新全部 SDK 到 ./tools（幂等、支援 x64/arm64）
+# 任一專案（本專案 / 新專案）
+my-project/
+├── toolchain/        # 環境包腳本（可拷貝到任何專案）
+│   ├── setup.sh      # 一鍵安裝／更新全部 SDK 到 ~/.devtoolchain（幂等、x64/arm64）
 │   ├── activate.sh   # source 之後目前 shell 使用工具鏈（可 deactivate、含 venv 切換）
 │   └── verify.sh     # 版本檢查（存在性 + 版本報表，不需先 activate）
-├── tools/            # 實際的 SDK（不進 git，可重新下載）
-│   ├── dotnet/       #   .NET 10 SDK（含 shared frameworks、SDKs）
-│   ├── jdk/current -> jdk-25.x.y.z+z    #  Eclipse Temurin 25
-│   ├── node/current -> node-vX.Y.Z-linux-arch
-│   ├── uv/bin/uv     #   uv（Python 解譯器／套件管理器，單一靜態二進位）
-│   └── python/
-│       ├── .venv/    #     預設虛擬環境
-│       ├── <name>/   #     其他 venv（用 venvnew 建立）
-│       └── current -> .venv   # 目前啟用的 venv（venvswitch 改變指向）
-├── sample/           # 四套工具鏈的最小 hello-world（見 sample/README.md）
-└── .vscode/
-    ├── settings.json # 終端機 PATH、JAVA_HOME、DOTNET_ROOT、java.jdt.ls.java.home 等
-    └── extensions.json
+├── .vscode/settings.json   # 終端機 PATH、JAVA_HOME、java.jdt.ls.java.home 等
+│                             （本專案亦提供 templates/settings.json 供新專案直接複製）
+└── <專案內容>/
+
+# 使用者層（一次安裝，所有專案共用）
+~/.devtoolchain/
+├── dotnet/           # .NET 10 SDK（含 shared frameworks、SDKs）
+├── jdk/current -> jdk-25.x.y.z+z    #  Eclipse Temurin 25
+├── node/current -> node-vX.Y.Z-linux-arch
+├── uv/bin/uv         # uv（Python 解譯器／套件管理器，單一靜態二進位）
+└── python/
+    ├── .venv/        #   預設虛擬環境
+    ├── <name>/       #   其他 venv（用 venvnew 建立）
+    └── current -> .venv   # 目前啟用的 venv（venvswitch 改變指向）
 ```
 
 ## 快速開始
@@ -65,16 +70,37 @@ bash toolchain/verify.sh --check-updates          # verify 亦可附帶比對
 
 VS Code 使用者：**什麼都不用做**。`.vscode/settings.json` 已將
 `PATH`／`JAVA_HOME`／`DOTNET_ROOT`／`VIRTUAL_ENV`／`UV_PYTHON_INSTALL_DIR`
-注入整合終端機，並把 Java 語言伺服器（`java.jdt.ls.java.home`）指向工作區 JDK、
-`python.defaultInterpreterPath` 指向工作區 venv，因此終端機與 IDE 內建命令
-（`dotnet build`、`mvn`、`npm`、`python`…）全部使用本地工具鏈。
+注入整合終端機，並把 Java 語言伺服器（`java.jdt.ls.java.home`）指向
+`~/.devtoolchain/jdk/current`、`python.defaultInterpreterPath` 指向
+`~/.devtoolchain/python/current/bin/python`，因此終端機與 IDE 內建命令
+（`dotnet build`、`mvn`、`npm`、`python`…）全部使用共享工具鏈。
+
+> 路徑語法差異（已在上表設定中分別處理）：
+> - 終端機環境由 **VS Code 核心** 解析 → 用 `${env:HOME}/.devtoolchain/...`
+> - Java 語言伺服器由 **redhat.java 擴充功能** 解析 → 只認得 `~/` → 用 `~/.devtoolchain/...`
+
+## 新專案初始化
+
+本專案的 `toolchain/` 腳本與 `templates/settings.json` 就是為了「一份工具鏈、N 份專案」而設計：
+
+```bash
+# 新機器上（一次）
+bash toolchain/setup.sh                 # 安裝全部 SDK 到 ~/.devtoolchain
+
+# 每個新專案
+mkdir my-proj && cd my-proj
+cp -r /path/to/dev-workspace-base/toolchain .
+mkdir .vscode
+cp /path/to/dev-workspace-base/templates/settings.json .vscode/settings.json
+# 完事。該專案即可直接使用共享工具鏈。
+```
 
 ## Python 虛擬環境：快速切換
 
-`setup.sh` 會透過 [uv](https://docs.astral.sh/uv/) 在 `tools/` 內安裝：
-- **uv** 本身（`tools/uv/bin/uv`，單一靜態二進位，不需系統套件）
-- **Python 解譯器**（由 uv 下載到 `tools/python` 內，完全自包含）
-- **預設 venv**（`tools/python/.venv`，由 `tools/python/current` 符號鏈接指認）
+`setup.sh` 會透過 [uv](https://docs.astral.sh/uv/) 在 `~/.devtoolchain/` 內安裝：
+- **uv** 本身（`~/.devtoolchain/uv/bin/uv`，單一靜態二進位，不需系統套件）
+- **Python 解譯器**（由 uv 下載到 `~/.devtoolchain/python` 內，完全自包含）
+- **預設 venv**（`~/.devtoolchain/python/.venv`，由 `python/current` 符號鏈接指認）
 
 啟用工具鏈後，`activate.sh` 會自動載入「目前 venv」，並提供三個小指令：
 
@@ -87,14 +113,14 @@ uv pip install requests   # 向「目前 venv」安裝套件
 uv python list            # 列出 uv 已管理的 Python 版本
 ```
 
-**切換是即時的**：`venvswitch` 只重新指認 `tools/python/current` 符號鏈接並更新
+**切換是即時的**：`venvswitch` 只重新指認 `python/current` 符號鏈接並更新
 `VIRTUAL_ENV`／`PATH`，不會重新下載或重新安裝任何東西——多組 venv 並排存在於
-`tools/python/` 下，隨時切換。VS Code 端若切換 venv 後語言伺服器未跟著更新，
-執行 `Python: Select Interpreter` 重新選取 `tools/python/current/bin/python` 即可。
+`~/.devtoolchain/python/` 下，隨時切換。VS Code 端若切換 venv 後語言伺服器未跟著更新，
+執行 `Python: Select Interpreter` 重新選取 `~/.devtoolchain/python/current/bin/python` 即可。
 
 ## 版本鎖定與升級
 
-所有版本都由 `setup.sh` 在安裝時解析並記錄在 `tools/versions.txt`：
+所有版本都由 `setup.sh` 在安裝時解析並記錄在 `~/.devtoolchain/versions.txt`：
 
 | 工具    | 預設             | 鎖版方式                                   |
 | ------- | ---------------- | ------------------------------------------ |
@@ -111,8 +137,8 @@ uv python list            # 列出 uv 已管理的 Python 版本
 大版本後只改 `current` 指向即可切換：
 
 ```bash
-cd tools/jdk && ln -sfn jdk-26.0.2+7 current     # 切到 26
-cd tools/jdk && ln -sfn jdk-25.0.4.1+1 current   # 切回 25
+cd ~/.devtoolchain/jdk && ln -sfn jdk-26.0.2+7 current     # 切到 26
+cd ~/.devtoolchain/jdk && ln -sfn jdk-25.0.4.1+1 current   # 切回 25
 ```
 
 Python 端建議直接用 `venvswitch`（activate.sh 提供的指令），不必手動改鏈接。
@@ -120,10 +146,11 @@ Python 端建議直接用 `venvswitch`（activate.sh 提供的指令），不必
 ## 移植到另一台機器
 
 ```bash
-# 方式 A：整包拷貝（含 tools/）
-scp -r dev-workspace-base/ user@newbox:~/
+# 方式 A：整包拷貝（含 ~/.devtoolchain/，最快）
+scp -r ~/.devtoolchain user@newbox:~/.devtoolchain
+scp -r dev-workspace-base/ user@newbox:~/   # 任一專案即可
 
-# 方式 B：只拷貝來源，到新機器重建
+# 方式 B：只拷貝專案來源，到新機器重建
 git clone <repo> && cd dev-workspace-base && bash toolchain/setup.sh
 ```
 

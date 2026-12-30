@@ -1,55 +1,53 @@
 {
     // ============================================================
-    //  Portable toolchain (workspace-local, under ./tools)
-    //  所有終端機／擴充功能自動使用工作區內部的 SDK 版本，
-    //  優先於系統安裝的 dotnet / java / node，無需任何額外設定。
+    //  共享工具鏈設定（跨專案複用）
+    //  工具鏈統一安裝在 ~/.devtoolchain（使用者層），所有專案共用。
+    //  一次安裝：bash toolchain/setup.sh
+    //  新專案初始化：直接複製本設定檔到 <project>/.vscode/settings.json 即可。
     // ============================================================
 
     // --- VS Code 整合終端機：注入 PATH 與 SDK 環境變數 ----------
-    // 注意：Python 的「目前 venv」由 tools/python/current 符號鏈接決定，
-    // 終端機內用 `venvswitch <name>` 切換；VS Code 端透過
-    // `python.defaultInterpreterPath` 預設指向同一個鏈接。
+    //  注意：VS Code 核心支援 ${env:HOME} 變數替換，因此終端機環境
+    //  統一用 ${env:HOME}/.devtoolchain/... 寫法。
     "terminal.integrated.env.linux": {
-        "PATH": "${workspaceFolder}/tools/uv/bin:${workspaceFolder}/tools/python/current/bin:${workspaceFolder}/tools/dotnet:${workspaceFolder}/tools/jdk/current/bin:${workspaceFolder}/tools/node/current/bin:${env:PATH}",
-        "JAVA_HOME": "${workspaceFolder}/tools/jdk/current",
-        "DOTNET_ROOT": "${workspaceFolder}/tools/dotnet",
+        "PATH": "${env:HOME}/.devtoolchain/uv/bin:${env:HOME}/.devtoolchain/python/current/bin:${env:HOME}/.devtoolchain/dotnet:${env:HOME}/.devtoolchain/jdk/current/bin:${env:HOME}/.devtoolchain/node/current/bin:${env:PATH}",
+        "JAVA_HOME": "${env:HOME}/.devtoolchain/jdk/current",
+        "DOTNET_ROOT": "${env:HOME}/.devtoolchain/dotnet",
         "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
-        "NPM_CONFIG_PREFIX": "${workspaceFolder}/tools/node/current",
-        "VIRTUAL_ENV": "${workspaceFolder}/tools/python/current",
-        "UV_PYTHON_INSTALL_DIR": "${workspaceFolder}/tools/python"
+        "NPM_CONFIG_PREFIX": "${env:HOME}/.devtoolchain/node/current",
+        "VIRTUAL_ENV": "${env:HOME}/.devtoolchain/python/current",
+        "UV_PYTHON_INSTALL_DIR": "${env:HOME}/.devtoolchain/python"
     },
     "terminal.integrated.env.osx": {
-        "PATH": "${workspaceFolder}/tools/uv/bin:${workspaceFolder}/tools/python/current/bin:${workspaceFolder}/tools/dotnet:${workspaceFolder}/tools/jdk/current/bin:${workspaceFolder}/tools/node/current/bin:${env:PATH}",
-        "JAVA_HOME": "${workspaceFolder}/tools/jdk/current",
-        "DOTNET_ROOT": "${workspaceFolder}/tools/dotnet",
+        "PATH": "${env:HOME}/.devtoolchain/uv/bin:${env:HOME}/.devtoolchain/python/current/bin:${env:HOME}/.devtoolchain/dotnet:${env:HOME}/.devtoolchain/jdk/current/bin:${env:HOME}/.devtoolchain/node/current/bin:${env:PATH}",
+        "JAVA_HOME": "${env:HOME}/.devtoolchain/jdk/current",
+        "DOTNET_ROOT": "${env:HOME}/.devtoolchain/dotnet",
         "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
-        "NPM_CONFIG_PREFIX": "${workspaceFolder}/tools/node/current",
-        "VIRTUAL_ENV": "${workspaceFolder}/tools/python/current",
-        "UV_PYTHON_INSTALL_DIR": "${workspaceFolder}/tools/python"
+        "NPM_CONFIG_PREFIX": "${env:HOME}/.devtoolchain/node/current",
+        "VIRTUAL_ENV": "${env:HOME}/.devtoolchain/python/current",
+        "UV_PYTHON_INSTALL_DIR": "${env:HOME}/.devtoolchain/python"
     },
 
-    // --- Java：將語言伺服器與編譯指向工作區 JDK（Temurin 25）-----
+    // --- Java：將語言伺服器與編譯指向共享 JDK（Temurin 25）-----
     //  (java.home 已棄用，改用 java.jdt.ls.java.home)
-    //  注意：redhat.java 讀取 java.jdt.ls.java.home / java.configuration.runtimes
-    //  時只會展開「~/」變數（→ $HOME），不認得 ${workspaceFolder}；後者會
-    //  被當成字面路徑而報 "points to a missing or inaccessible folder"。
-    //  因此用 ~/ 形式：同一台機器搬移目錄或換用戶帳號皆可正常解析，
-    //  僅跨機器（$HOME 不同）才需同步修改字串。
-    "java.jdt.ls.java.home": "~/dev-workspace-base/tools/jdk/current",
+    //  注意：redhat.java 擴充功能自己解析路徑時只認得「~/」變數（→ $HOME），
+    //  不認得 ${workspaceFolder} 或 ${env:HOME}；後者會被當字面路徑而報
+    //  "points to a missing or inaccessible folder"。因此這組必須用 ~/ 形式。
+    "java.jdt.ls.java.home": "~/.devtoolchain/jdk/current",
     "java.configuration.runtimes": [
         {
             "name": "JavaSE-25",
-            "path": "~/dev-workspace-base/tools/jdk/current",
+            "path": "~/.devtoolchain/jdk/current",
             "default": true
         }
     ],
 
-    // --- .NET：讓 C# 擴充功能／測試任務使用工作區 SDK ------------
+    // --- .NET：讓 C# 擴充功能／測試任務使用共享 SDK ------------
     "dotnet.preferCSharpExtension": true,
 
-    // --- Python：預設解譯器指向工作區 venv（tools/python/current）-------
-    // 用 `venvswitch <name>` 切換 venv 後，重新開啟終端機或執行
-    // "Python: Select Interpreter" 選取 tools/python/current/bin/python。
-    "python.defaultInterpreterPath": "${workspaceFolder}/tools/python/current/bin/python",
+    // --- Python：預設解譯器指向共享 venv（python/current）-----
+    //  用 `venvswitch <name>` 切換 venv 後，重新開啟終端機或執行
+    //  "Python: Select Interpreter" 選取 python/current/bin/python。
+    "python.defaultInterpreterPath": "${env:HOME}/.devtoolchain/python/current/bin/python",
     "python.terminal.activateEnvironment": true
 }

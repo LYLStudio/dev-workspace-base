@@ -8,10 +8,9 @@
 #                           releases (network required; exit 1 if behind).
 set -uo pipefail
 
-# This script lives in <workspace>/toolchain/; the workspace root is one level up.
+# Toolchain lives in the shared user-level dir (default: ~/.devtoolchain).
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-TOOLS="$ROOT_DIR/tools"
+TOOLS="${DEVTOOLCHAIN_HOME:-$HOME/.devtoolchain}"
 
 pass=0; fail=0
 report() { # $1=name $2=ok(0/1) $3=version

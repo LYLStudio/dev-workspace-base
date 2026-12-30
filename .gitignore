@@ -1,5 +1,5 @@
-# ---- Toolchain (large, re-downloadable via setup.sh) ----
-/tools/
+# ---- Toolchain (now lives at ~/.devtoolchain, outside the workspace) ----
+# (no longer in workspace; removed from .gitignore)
 
 # ---- Build artifacts ----
 bin/

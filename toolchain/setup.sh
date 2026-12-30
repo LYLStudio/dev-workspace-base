@@ -2,9 +2,10 @@
 #
 # setup.sh — Portable dev-toolchain bootstrap (WSL / any Linux)
 #
-# Installs a SELF-CONTAINED toolchain into <workspace>/tools (one level up
-# from this script), so the whole workspace can be copied to any other WSL
-# or Linux machine and rebuilt with:   bash toolchain/setup.sh
+# Installs a SELF-CONTAINED toolchain into a SHARED user-level directory
+# (default: ~/.devtoolchain; override with DEVTOOLCHAIN_HOME=/custom/path),
+# so ALL projects on this machine share one toolchain. Re-run on a new
+# machine to rebuild:   bash toolchain/setup.sh
 #
 # Usage:
 #   bash toolchain/setup.sh                  Install ALL tools (dotnet, jdk, node, python)
@@ -17,17 +18,18 @@
 #                           security-maintained OpenJDK distribution)
 #   - Node.js  (latest)    (nodejs.org official build)
 #   - Python   (uv-managed) (astral.sh/uv — fast Python manager; installs an
-#                           interpreter into ./tools/python so the workspace
+#                           interpreter into the toolchain dir so the install
 #                           is fully self-contained and supports venv switching)
 #
 # Design goals:
 #   * Idempotent        — safe to re-run; skips already-installed tools (use FORCE=1 to rebuild)
 #   * Architecture-aware— auto-detects x64 / arm64
 #   * No system writes  — never edits ~/.bashrc; environment is provided by activate.sh
-#   * Reproducible      — resolved versions are recorded in tools/versions.txt
+#   * Reproducible      — resolved versions are recorded in <toolchain>/versions.txt
 #
 # Env overrides (optional):
 #   FORCE=1            Force a clean reinstall of selected tools
+#   DEVTOOLCHAIN_HOME= Install location (default: $HOME/.devtoolchain)
 #   DOTNET_CHANNEL=10.0
 #   JDK_VERSION=25     Temurin major line to install (default 25)
 #   NODE_VERSION=      Pin an exact Node version, e.g. 26.12.0 (default: latest)
@@ -39,11 +41,14 @@
 set -euo pipefail
 
 # ---------------------------------------------------------------------------
-# 0. This script lives in <workspace>/toolchain/; workspace root is one up
+# 0. Locations.
+#    Toolchain installs into the SHARED user-level dir so every project on
+#    this machine reuses one install (default: ~/.devtoolchain).
+#    Override with:  DEVTOOLCHAIN_HOME=/custom/path bash toolchain/setup.sh
 # ---------------------------------------------------------------------------
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-TOOLS_DIR="$ROOT_DIR/tools"
+TOOLS_DIR="${DEVTOOLCHAIN_HOME:-$HOME/.devtoolchain}"
 LOG()  { printf '\033[1;34m[setup]\033[0m %s\n' "$*"; }
 OK()   { printf '\033[1;32m[ ok ]\033[0m %s\n' "$*"; }
 WARN() { printf '\033[1;33m[warn]\033[0m %s\n' "$*"; }
@@ -71,7 +76,9 @@ usage() {
   cat <<'EOF'
 Usage: bash toolchain/setup.sh [tool ...]
 
-Install a self-contained dev toolchain into <workspace>/tools.
+Install a self-contained dev toolchain into the shared user-level
+directory ~/.devtoolchain (override: DEVTOOLCHAIN_HOME=/custom/path),
+shared by every project on this machine.
 
   tool (one or more, order-independent):
     dotnet    .NET SDK          (aliases: net)
@@ -98,15 +105,16 @@ Examples:
   FORCE=1 bash toolchain/setup.sh jdk     # force-clean reinstall of JDK
 
 Env overrides (optional):
-  FORCE=1            Force a clean reinstall of the selected tools
-  TOOLS="jdk,node"   Tool list as a comma-separated env var (CLI args win)
-  OFFLINE=1          Skip downloads; only validate what is already present
-  CHECK_UPDATES=1    Env form of --check-updates
-  UPGRADE=1          Env form of --upgrade
-  DOTNET_CHANNEL=    .NET channel (default 10.0)
-  JDK_VERSION=       Temurin major line (default 25)
-  NODE_VERSION=      Exact Node version, e.g. 26.12.0 (default: latest)
-  PYTHON_VERSION=    Exact Python version, e.g. 3.13 (default: 3.13)
+  FORCE=1             Force a clean reinstall of selected tools
+  DEVTOOLCHAIN_HOME=  Install location (default: $HOME/.devtoolchain)
+  TOOLS="jdk,node"    Tool list as a comma-separated env var (CLI args win)
+  OFFLINE=1           Skip downloads; only validate what is already present
+  CHECK_UPDATES=1     Env form of --check-updates
+  UPGRADE=1           Env form of --upgrade
+  DOTNET_CHANNEL=     .NET channel (default 10.0)
+  JDK_VERSION=        Temurin major line (default 25)
+  NODE_VERSION=       Exact Node version, e.g. 26.12.0 (default: latest)
+  PYTHON_VERSION=     Exact Python version (default: 3.13)
 EOF
 }
 
@@ -206,7 +214,7 @@ tool_selected() {
 LOG "Selected tools: ${SELECTED_TOOLS[*]}"
 
 # ---------------------------------------------------------------------------
-# 3. .NET 10 SDK  (via official dotnet-install.sh, installed into ./tools/dotnet)
+# 3. .NET 10 SDK  (via official dotnet-install.sh, installed into <toolchain>/dotnet)
 # ---------------------------------------------------------------------------
 install_dotnet() {
   local dest="$TOOLS_DIR/dotnet"
@@ -310,9 +318,9 @@ install_node() {
 
 # ---------------------------------------------------------------------------
 # 6. Python  (managed by `uv` — self-contained interpreter + default venv)
-#    * uv is installed into ./tools/uv  (single static binary, no system writes)
-#    * uv manages Python interpreters in ./tools/python (UV_PYTHON_INSTALL_DIR)
-#    * a default virtualenv is created at ./tools/python/.venv and exposed
+#    * uv is installed into <toolchain>/uv  (single static binary, no system writes)
+#    * uv manages Python interpreters in <toolchain>/python (UV_PYTHON_INSTALL_DIR)
+#    * a default virtualenv is created at <toolchain>/python/.venv and exposed
 #      via the `python/current` symlink — `venvswitch <name>` re-points it
 # ---------------------------------------------------------------------------
 install_python() {
@@ -357,7 +365,7 @@ install_python() {
   [[ -n "$pyver" ]] || { ERR "Could not provision a Python interpreter via uv (wanted: $want)"; return 1; }
   OK "Python interpreter: $( "$pyver" --version 2>&1 )  ->  $pyver"
 
-  # 6c. Default virtualenv  (tools/python/.venv  <-  tools/python/current)
+  # 6c. Default virtualenv  (<toolchain>/python/.venv  <-  python/current)
   local venv="$dest/.venv"
   local cur="$dest/current"
   if [[ ! -x "$venv/bin/python" || "${FORCE:-0}" == "1" ]]; then

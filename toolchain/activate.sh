@@ -1,31 +1,29 @@
 # activate.sh — Load the portable toolchain into the CURRENT shell.
 #
-# Usage:   source toolchain/activate.sh     (from the workspace root)
+# Usage:   source toolchain/activate.sh
 #
-# This prepends the workspace-local toolchain to PATH and sets JAVA_HOME /
-# DOTNET_ROOT / NVM-style Node env / Python (uv) env. It never modifies
-# ~/.bashrc, so the whole workspace stays portable: copy the folder anywhere,
-# then `source toolchain/activate.sh`.
+# This prepends the SHARED user-level toolchain (~/.devtoolchain; override
+# with DEVTOOLCHAIN_HOME=/custom/path) to PATH and sets JAVA_HOME /
+# DOTNET_ROOT / NPM-style Node env / Python (uv) env. It never modifies
+# ~/.bashrc; every project on this machine shares the same toolchain.
+# One-time install for a new machine:  bash toolchain/setup.sh
 #
 # Python virtualenv helpers (after activating):
-#   venvnew <name> [python]   Create a new venv under tools/python/ and switch to it
+#   venvnew <name> [python]   Create a new venv under the toolchain's python/ dir
 #   venvlist                  List all venvs and mark the active one
-#   venvswitch <name>         Switch the active venv (re-points tools/python/current)
+#   venvswitch <name>         Switch the active venv (re-points python/current)
 #
 # To leave the environment: `deactivate`
 #
 set -o pipefail 2>/dev/null || true
 
-# This script lives in <workspace>/toolchain/; the workspace root is one level up.
-if [[ -n "${BASH_SOURCE:-}" ]]; then
-  _PC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-elif [[ -n "${ZSH_VERSION:-}" ]]; then
-  _PC_DIR="$(cd "$(dirname "${(%):-%N}")" && pwd)"
-else
-  _PC_DIR="$(pwd)"
+# Toolchain location: shared user-level dir (default: ~/.devtoolchain).
+# Override with:  DEVTOOLCHAIN_HOME=/custom/path source toolchain/activate.sh
+if [[ ! -d "${DEVTOOLCHAIN_HOME:-$HOME/.devtoolchain}" ]]; then
+  echo "[toolchain] ${DEVTOOLCHAIN_HOME:-$HOME/.devtoolchain} not found — install first:"
+  echo "[toolchain]   bash toolchain/setup.sh"
 fi
-_PC_ROOT="$(cd "$_PC_DIR/.." && pwd)"
-_PC_TOOLS="$_PC_ROOT/tools"
+_PC_TOOLS="${DEVTOOLCHAIN_HOME:-$HOME/.devtoolchain}"
 
 # --- Deactivate a previously activated toolchain --------------------------
 deactivate() {
@@ -35,14 +33,14 @@ deactivate() {
   PATH="${PATH//$_PC_TOOLS\/node\/current\/bin\///}"
   PATH="${PATH//$_PC_TOOLS\/uv\/bin\///}"
   PATH="${PATH//$_PC_TOOLS\/python\/current\/bin\///}"
-  unset JAVA_HOME DOTNET_ROOT VIRTUAL_ENV UV_PYTHON_INSTALL_DIR _PC_DIR _PC_ROOT _PC_TOOLS
+  unset JAVA_HOME DOTNET_ROOT VIRTUAL_ENV UV_PYTHON_INSTALL_DIR _PC_TOOLS
   # Remove any "path (via portable-toolchain)" markers if present.
   export PATH
   unset -f deactivate venvnew venvlist venvswitch 2>/dev/null || true
   echo "Portable toolchain deactivated."
 }
 
-# --- Build PATH (prepend workspace tools ahead of any system versions) -----
+# --- Build PATH (prepend toolchain ahead of any system versions) ----------
 _PC_NEWPATH=""
 [[ -d "$_PC_TOOLS/dotnet" ]]            && _PC_NEWPATH="$_PC_TOOLS/dotnet:$_PC_NEWPATH"
 [[ -d "$_PC_TOOLS/jdk/current/bin" ]]   && _PC_NEWPATH="$_PC_TOOLS/jdk/current/bin:$_PC_NEWPATH"
@@ -72,7 +70,7 @@ if [[ -d "$_PC_TOOLS/node/current" ]]; then
 fi
 
 # --- Python (uv-managed): activate the current venv ----------------------
-# The active venv is whatever `tools/python/current` points to (default: .venv).
+# The active venv is whatever `python/current` (under the toolchain dir) points
 # `venvswitch <name>` re-points it — see the helpers defined below.
 if [[ -d "$_PC_TOOLS/uv/bin" ]]; then
   export UV_PYTHON_INSTALL_DIR="$_PC_TOOLS/python"
@@ -84,9 +82,9 @@ if [[ -d "$_PC_TOOLS/python/current" ]]; then
 fi
 
 # --- Python virtualenv helpers -------------------------------------------
-# All venvs live under tools/python/<name>. `current` is a symlink to the
-# active one. Switching is instant: it just re-points the symlink and fixes
-# VIRTUAL_ENV / PATH in the current shell (no re-download, no re-install).
+# All venvs live under ~/.devtoolchain/python/<name>. `current` is a symlink
+# to the active one. Switching is instant: it just re-points the symlink and
+# fixes VIRTUAL_ENV / PATH in the current shell (no re-download, no re-install).
 
 venvnew() {  # venvnew <name> [python-spec]
   local name="${1:?Usage: venvnew <name> [python-spec e.g. 3.13]}"
@@ -122,7 +120,7 @@ venvswitch() {  # venvswitch <name>
 venvlist() {
   local active
   active="$(basename "$(readlink "$_PC_TOOLS/python/current" 2>/dev/null || echo .venv)")"
-  echo "Python venvs under tools/python/  (active: $active)"
+  echo "Python venvs under $_PC_TOOLS/python/  (active: $active)"
   local entry name mark
   for entry in "$_PC_TOOLS/python"/* "$_PC_TOOLS/python"/.[!.]* "$_PC_TOOLS/python"/..?*; do
     [[ -e "$entry" ]] || continue
@@ -135,7 +133,7 @@ venvlist() {
   echo "  (run 'venvnew <name> [python]' to create, 'venvswitch <name>' to switch)"
 }
 
-echo "Portable toolchain activated from: $_PC_ROOT"
+echo "Portable toolchain activated from: $_PC_TOOLS"
 echo "  dotnet : ${DOTNET_ROOT:-<not installed>}"
 echo "  JAVA   : ${JAVA_HOME:-<not installed>}"
 echo "  node   : $(command -v node 2>/dev/null || echo '<not installed>')"
