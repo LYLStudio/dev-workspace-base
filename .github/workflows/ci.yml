@@ -50,8 +50,12 @@ jobs:
         if: matrix.shell == 'pwsh'
         shell: pwsh
         run: |
+          # Install-Module needs NuGet provider bootstrap on a fresh runner.
+          Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -Scope CurrentUser
           Install-Module -Name PSScriptAnalyzer -Scope CurrentUser -Force
-          Invoke-ScriptAnalyzer -Path toolchain/setup.ps1, toolchain/activate.ps1, toolchain/verify.ps1 -Severity Error,Warning
+          $r = Invoke-ScriptAnalyzer -Path toolchain/setup.ps1, toolchain/activate.ps1, toolchain/verify.ps1 -Severity Error,Warning
+          $r | Format-Table -AutoSize
+          if ($r) { throw "PSScriptAnalyzer reported $($r.Count) issue(s)" }
 
       - name: Install toolchain (bash)
         if: matrix.shell == 'bash'
@@ -91,20 +95,23 @@ jobs:
         run: |
           . ./toolchain/activate.ps1
           $ErrorActionPreference = 'Stop'
-          Write-Host "--- .NET ---"
-          Push-Location sample/dotnet; dotnet run; Pop-Location
-          Write-Host "--- Java ---"
-          Push-Location sample/java; javac -d build Hello.java; java -cp build Hello; Pop-Location
-          Write-Host "--- Node ---"
-          Push-Location sample/node; node hello.js; Pop-Location
-          Write-Host "--- Python ---"
-          Push-Location sample/python; python hello.py; Pop-Location
+          # Each native command's exit code must be checked explicitly —
+          # PowerShell does not abort on a failing external program.
+          function Invoke-Step { param([string]$Label, [scriptblock]$Body)
+            Write-Host "--- $Label ---"
+            & $Body
+            if ($LASTEXITCODE -ne 0) { throw "$Label failed (exit $LASTEXITCODE)" }
+          }
+          Invoke-Step '.NET'  { Push-Location sample/dotnet;  dotnet run; Pop-Location }
+          Invoke-Step 'Java'  { Push-Location sample/java;    javac -d build Hello.java; if ($LASTEXITCODE) { throw 'javac failed' }; java -cp build Hello; Pop-Location }
+          Invoke-Step 'Node'  { Push-Location sample/node;    node hello.js; Pop-Location }
+          Invoke-Step 'Python'{ Push-Location sample/python;  python hello.py; Pop-Location }
 
       - name: Check upstream (informational)
         shell: ${{ matrix.shell }}
         run: |
-          if ('${{ matrix.shell }}' -eq 'bash') {
-            bash toolchain/setup.sh --check-updates || true
-          } else {
+          if ('${{ matrix.shell }}' -eq 'pwsh') {
             ./toolchain/setup.ps1 -CheckUpdates || true
+          } else {
+            bash toolchain/setup.sh --check-updates || true
           }

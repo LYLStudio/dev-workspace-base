@@ -1,4 +1,10 @@
 #Requires -Version 5.1
+# NOTE: deliberately NO `Set-StrictMode` — this script reads many optional
+# environment variables ($env:FORCE, $env:NODE_VERSION, ...) that are unset on
+# most machines, and strict mode would turn every such read into a fatal error.
+# The bash counterpart (setup.sh) uses `set -u` only with `${VAR:-}` defaults;
+# the PowerShell equivalent of that safety is explicit null checks, which this
+# script does throughout.
 <#
 .SYNOPSIS
     setup.ps1 — Portable dev-toolchain bootstrap for Windows (x64).
@@ -51,7 +57,6 @@ param(
     [switch]$Upgrade
 )
 
-Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # keeps Invoke-WebRequest fast on PS 5.1
 
@@ -66,6 +71,7 @@ $ToolsDir   = if ($env:DEVTOOLCHAIN_HOME) { $env:DEVTOOLCHAIN_HOME } else { Join
 $Force      = ($env:FORCE -eq '1')
 $Offline    = ($env:OFFLINE -eq '1')
 $VersionsFile = Join-Path $ToolsDir 'versions.txt'
+$script:CHECK_RC = 0
 
 function Log  { param([string]$m) Write-Host "[setup] $m" -ForegroundColor Blue }
 function Ok   { param([string]$m) Write-Host "[ ok ] $m"  -ForegroundColor Green }
@@ -76,10 +82,6 @@ function Fail { param([string]$m) Write-Host "[fail] $m"  -ForegroundColor Red }
 # 1. OS + architecture detection
 #    OS:  windows only (this script). Arch: x64 (primary) / arm64.
 # ---------------------------------------------------------------------------
-$IsWindows = $true
-$IsLinux   = $false
-$IsMacOS   = $false
-
 $ARCH = switch ($env:PROCESSOR_ARCHITECTURE) {
     'AMD64' { 'x64' }
     'ARM64' { 'arm64' }
@@ -265,6 +267,11 @@ function Install-Jdk {
     Log "Resolving latest Temurin JDK $major (windows/$ARCH) via Adoptium API..."
     $asset = Get-AdoptiumAsset -Major $major -Os 'windows' -Arch $ARCH
     if (-not $asset) { Fail "No JDK $major download found for windows/$ARCH"; return }
+    # Only the portable zip is supported here; an .msi would need an installer
+    # (and possibly admin rights), which violates the "no system writes" goal.
+    if ($asset.Name -notlike '*.zip') {
+        Fail "Adoptium returned a non-zip asset ($($asset.Name)) — this script only supports the portable zip"; return
+    }
     if ($Force) { Remove-Item -Recurse -Force $dest -ErrorAction SilentlyContinue }
     New-Item -ItemType Directory -Path $dest -Force | Out-Null
 
@@ -282,15 +289,29 @@ function Install-Jdk {
         Warn 'No checksum in Adoptium response — skipping JDK SHA-256 verification'
     }
     Log 'Extracting JDK zip...'
-    Expand-Archive -Path $zip -DestinationPath $dest -Force
-    # The zip contains a single versioned directory (e.g. jdk-25.0.5.1+2);
-    # point `current` at it.
-    $inner = Get-ChildItem -Path $dest -Directory | Where-Object { $_.Name -like 'jdk-*' } | Select-Object -First 1
-    if (-not $inner) { Fail "JDK extraction layout unexpected in $dest"; Get-ChildItem $dest | ForEach-Object { Write-Host $_.Name }; return }
+    # The Temurin zip contains a single versioned directory (e.g. jdk-25.0.5.1+2).
+    # Extract into a staging dir first so we can locate it deterministically
+    # (rather than globbing $dest, which also holds the `current` junction).
+    $stage = Join-Path $dest '_extract'
+    if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+    New-Item -ItemType Directory -Path $stage -Force | Out-Null
+    Expand-Archive -Path $zip -DestinationPath $stage -Force
+    $inner = Get-ChildItem -Path $stage -Directory | Select-Object -First 1
+    if (-not $inner) {
+        Fail "JDK extraction layout unexpected in $stage"; Get-ChildItem $stage | ForEach-Object { Write-Host $_.Name }
+        Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue; return
+    }
+    # Move the versioned dir up to $dest so side-by-side versions can coexist.
+    # Use -LiteralPath: the JDK dir name contains '+' (jdk-25.0.5.1+2), which
+    # is fine for -Path but -LiteralPath is unambiguous and future-proof.
+    $target = Join-Path $dest $inner.Name
+    if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
+    Move-Item -LiteralPath $inner.FullName -Destination $target
+    Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
     $current = Join-Path $dest 'current'
-    if (Test-Path $current) { Remove-Item -Recurse -Force $current }
+    if (Test-Path -LiteralPath $current) { Remove-Item -LiteralPath $current -Recurse -Force }
     # Directory junction (works without admin rights, unlike a symlink).
-    New-Item -ItemType Junction -Path $current -Target $inner.FullName | Out-Null
+    New-Item -ItemType Junction -Path $current -Target $target | Out-Null
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
     $v = (& (Join-Path $current 'bin\java.exe') -version) 2>&1 | Select-Object -First 1
     Ok "JDK installed: $v"
@@ -326,7 +347,11 @@ function Install-Node {
     $url = "https://nodejs.org/dist/$ver/$fname"
     $tmp = New-TempDir
     $zip = Join-Path $tmp $fname
-    Get-File $url $zip
+    try {
+        Get-File $url $zip
+    } catch {
+        Fail "Could not download Node.js $ver for win-$ARCH (does this build exist?)"; return
+    }
     # Verify against the official SHASUMS256.txt (best effort).
     try {
         $sums = Invoke-RestMethod -Uri "https://nodejs.org/dist/$ver/SHASUMS256.txt" -UseBasicParsing
@@ -346,12 +371,22 @@ function Install-Node {
         Warn 'Could not fetch SHASUMS256.txt — skipping Node.js SHA-256 verification'
     }
     Log 'Extracting Node.js zip...'
-    Expand-Archive -Path $zip -DestinationPath $dest -Force
-    $inner = Get-ChildItem -Path $dest -Directory | Where-Object { $_.Name -like "node-$ver-win-*" } | Select-Object -First 1
-    if (-not $inner) { Fail "Node.js extraction layout unexpected in $dest"; Get-ChildItem $dest | ForEach-Object { Write-Host $_.Name }; return }
+    # IMPORTANT: unlike the .tar.xz/.tar.gz builds, the Windows .zip has NO
+    # wrapping directory — node.exe / npm.cmd / ... sit at the archive root.
+    # Extract into a versioned subdirectory so the `current` junction can
+    # point at it (and so side-by-side versions can coexist).
+    $stage = Join-Path $dest "node-$ver-win-$ARCH"
+    if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+    New-Item -ItemType Directory -Path $stage -Force | Out-Null
+    Expand-Archive -Path $zip -DestinationPath $stage -Force
+    $nodeExe = Join-Path $stage 'node.exe'
+    if (-not (Test-Path $nodeExe)) {
+        Fail "Node.js extraction layout unexpected in $stage"; Get-ChildItem $stage | ForEach-Object { Write-Host $_.Name }
+        Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue; return
+    }
     $current = Join-Path $dest 'current'
-    if (Test-Path $current) { Remove-Item -Recurse -Force $current }
-    New-Item -ItemType Junction -Path $current -Target $inner.FullName | Out-Null
+    if (Test-Path -LiteralPath $current) { Remove-Item -LiteralPath $current -Recurse -Force }
+    New-Item -ItemType Junction -Path $current -Target $stage | Out-Null
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
     $v = & (Join-Path $current 'node.exe') --version
     $npmv = & (Join-Path $current 'npm.cmd') --version
@@ -370,10 +405,15 @@ function Install-Python {
     $uvDir  = Join-Path $ToolsDir 'uv'
     $uvbin  = Join-Path $uvDir 'uv.exe'
     $want   = $env:PYTHON_VERSION
+    # NOTE: uv's own data (downloaded interpreters, cache) lives under
+    # UV_PYTHON_INSTALL_DIR = <toolchain>\python, set below — NOT inside $uvDir.
 
     # 6a. Ensure `uv` itself is present.
+    #     The official installer may place the binary at $uvDir\uv.exe (newer)
+    #     or $uvDir\bin\uv.exe (older). Normalise to $uvDir\uv.exe so the rest
+    #     of the script can rely on a single path (mirrors setup.sh).
     if ($Force) { Remove-Item -Recurse -Force $uvDir -ErrorAction SilentlyContinue }
-    if (-not (Test-Path $uvbin)) {
+    if (-not (Test-Path $uvbin) -and -not (Test-Path (Join-Path $uvDir 'bin\uv.exe'))) {
         Log "Installing uv (Python package manager) -> $uvDir"
         $tmp = New-TempDir
         $script = Join-Path $tmp 'uv-installer.ps1'
@@ -383,11 +423,20 @@ function Install-Python {
         $env:UV_INSTALL_DIR = $uvDir
         $env:UV_NO_MODIFY_PATH = '1'
         & powershell -ExecutionPolicy Bypass -File $script
-        if ($LASTEXITCODE -ne 0 -or -not (Test-Path $uvbin)) {
+        if ($LASTEXITCODE -ne 0) {
             Fail "uv install failed (exit $LASTEXITCODE)"; Remove-Item -Recurse -Force $tmp; return
         }
         Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
     }
+    # Normalise: if the binary landed in bin\, move it up one level.
+    if ((Test-Path (Join-Path $uvDir 'bin\uv.exe')) -and -not (Test-Path $uvbin)) {
+        New-Item -ItemType Directory -Path $uvDir -Force | Out-Null
+        Move-Item -Force (Join-Path $uvDir 'bin\uv.exe') $uvbin
+        if (Test-Path (Join-Path $uvDir 'bin\uvx.exe')) {
+            Move-Item -Force (Join-Path $uvDir 'bin\uvx.exe') (Join-Path $uvDir 'uvx.exe')
+        }
+    }
+    if (-not (Test-Path $uvbin)) { Fail "uv install layout unexpected in $uvDir"; return }
     $env:PATH = "$uvDir;$env:PATH"
     $env:UV_PYTHON_INSTALL_DIR = $dest
     $uvv = & $uvbin --version
@@ -405,13 +454,14 @@ function Install-Python {
     $venv = Join-Path $dest '.venv'
     $cur  = Join-Path $dest 'current'
     $venvPy = Join-Path $venv 'Scripts\python.exe'
-    if (-not (Test-Path $venvPy) -or $Force) {
+    if ((-not (Test-Path $venvPy)) -or $Force) {
         Log "Creating default virtualenv -> $venv"
         $env:VIRTUAL_ENV = ''
         & $uvbin venv --python $pyver $venv
         if ($LASTEXITCODE -ne 0) { Fail "Failed to create default venv"; return }
     }
-    if (Test-Path $cur) { Remove-Item -Recurse -Force $cur -ErrorAction SilentlyContinue }
+    # Re-point `current` at .venv (idempotent; safe when already correct).
+    if (Test-Path -LiteralPath $cur) { Remove-Item -LiteralPath $cur -Recurse -Force -ErrorAction SilentlyContinue }
     New-Item -ItemType Junction -Path $cur -Target $venv | Out-Null
     $pv = & $venvPy --version 2>&1
     Ok "Default venv ready: $cur  ($pv)"
@@ -451,8 +501,19 @@ function Get-UpstreamNode {
 
 function Get-UpstreamPython {
     if ($env:PYTHON_VERSION) { return "pinned $env:PYTHON_VERSION (locked by PYTHON_VERSION)" }
-    # uv resolves the latest patch of the requested line itself; report the
-    # requested line as the upstream target (python.org API is unreliable).
+    # Ask uv itself which patch it would install for the requested line —
+    # this is the authoritative answer and avoids the unreliable python.org API.
+    try {
+        $uvbin = Join-Path $ToolsDir 'uv\uv.exe'
+        if (Test-Path $uvbin) {
+            $env:UV_PYTHON_INSTALL_DIR = Join-Path $ToolsDir 'python'
+            $found = & $uvbin python find "$DefaultPythonVersion" 2>$null
+            if ($found -and ($found -match '(\d+\.\d+\.\d+)')) {
+                return "CPython $($Matches[1]) (uv-managed)"
+            }
+        }
+    } catch { }
+    # Fallback: report the requested line (uv resolves the latest patch itself).
     return "CPython $DefaultPythonVersion.x (latest patch)"
 }
 
@@ -536,28 +597,42 @@ function Compare-Tool {
             $uvv = if ($up -match '(\d+\.\d+\.\d+)') { $Matches[1] } else { $null }
             if ($cv -and $uvv) {
                 $script:C_STATUS = if (Test-VersionLess $cv $uvv) { 'behind' } else { 'ok' }
+            } else {
+                # Upstream is a line-only label (e.g. "3.13.x") — cannot compare
+                # numerically, so treat as "ok" rather than falsely flagging.
+                $script:C_STATUS = 'ok'
             }
         }
     }
 }
 
+# UTC timestamp in ISO-8601. `Get-Date -AsUTC` only exists on PowerShell 6+,
+# so derive it manually to stay compatible with Windows PowerShell 5.1.
+function Get-UtcStamp {
+    ([DateTime]::UtcNow).ToString('yyyy-MM-ddTHH:mm:ssZ')
+}
+
+# NOTE: these functions communicate their result via $script:CHECK_RC rather
+# than `return`, because PowerShell would otherwise fold every Write-Host /
+# pipeline value into the return value and corrupt the exit code.
 function Invoke-CheckUpdates {
     Write-Host ''
-    Write-Host " Upstream version check  ($(Get-Date -AsUTC -Format 'yyyy-MM-ddTHH:mm:ssZ'))" -ForegroundColor White
+    Write-Host " Upstream version check  ($(Get-UtcStamp))" -ForegroundColor White
     $lag = @()
     foreach ($t in $SelectedTools) {
         Compare-Tool $t
         switch ($script:C_STATUS) {
-            'ok'      { Write-Host ("  [OK]   {0,-8} installed: {1}" -f $t, $script:C_INSTALLED); Write-Host ("                  latest:    {0}" -f $script:C_UPSTREAM) }
-            'behind'  { Write-Host ("  [BEHIND] {0,-8} installed: {1}" -f $t, $script:C_INSTALLED) -ForegroundColor Red; Write-Host ("                  latest:    {0}   <- BEHIND UPSTREAM" -f $script:C_UPSTREAM); $lag += $t }
-            'unknown' { Write-Host ("  [?]    {0,-8} installed: {1}" -f $t, $script:C_INSTALLED) -ForegroundColor Yellow; Write-Host ("                  latest:    {0}   <- could not verify upstream" -f $script:C_UPSTREAM) }
-            'absent'  { Write-Host ("  [?]    {0,-8} installed: {1}" -f $t, $script:C_INSTALLED) -ForegroundColor Yellow; Write-Host ("                  latest:    {0}   <- not installed here" -f $script:C_UPSTREAM); $lag += $t }
+            'ok'      { Write-Host ("  [OK]     {0,-8} installed: {1}" -f $t, $script:C_INSTALLED); Write-Host ("                   latest:    {0}" -f $script:C_UPSTREAM) }
+            'behind'  { Write-Host ("  [BEHIND] {0,-8} installed: {1}" -f $t, $script:C_INSTALLED) -ForegroundColor Red; Write-Host ("                   latest:    {0}   <- BEHIND UPSTREAM" -f $script:C_UPSTREAM); $lag += $t }
+            'unknown' { Write-Host ("  [?]      {0,-8} installed: {1}" -f $t, $script:C_INSTALLED) -ForegroundColor Yellow; Write-Host ("                   latest:    {0}   <- could not verify upstream" -f $script:C_UPSTREAM) }
+            'absent'  { Write-Host ("  [?]      {0,-8} installed: {1}" -f $t, $script:C_INSTALLED) -ForegroundColor Yellow; Write-Host ("                   latest:    {0}   <- not installed here" -f $script:C_UPSTREAM); $lag += $t }
         }
     }
     if ($lag.Count -eq 0) {
         Write-Host ''
         Ok 'All selected tools are up to date with upstream.'
-        return 0
+        $script:CHECK_RC = 0
+        return
     }
     Write-Host ''
     Log "$($lag.Count) tool(s) lagging upstream: $($lag -join ' ')"
@@ -573,10 +648,11 @@ function Invoke-CheckUpdates {
             }
         }
         $env:FORCE = ''
-        return (Invoke-CheckUpdatesQuiet)
+        Invoke-CheckUpdatesQuiet
+        return
     }
     Log "To fix, run:  `$env:FORCE=1; powershell -ExecutionPolicy Bypass -File toolchain\setup.ps1 $($lag -join ' ')"
-    return 1
+    $script:CHECK_RC = 1
 }
 
 function Invoke-CheckUpdatesQuiet {
@@ -588,7 +664,7 @@ function Invoke-CheckUpdatesQuiet {
             $still = 1
         }
     }
-    return $still
+    $script:CHECK_RC = $still
 }
 
 # ---------------------------------------------------------------------------
@@ -596,7 +672,9 @@ function Invoke-CheckUpdatesQuiet {
 # ---------------------------------------------------------------------------
 if ($CheckUpdates -or $Upgrade) {
     if ($Offline) { Fail '--check-updates/--upgrade need network access; OFFLINE=1 is set.'; exit 2 }
-    exit (Invoke-CheckUpdates)
+    $script:CHECK_RC = 0
+    Invoke-CheckUpdates
+    exit $script:CHECK_RC
 }
 
 if ($Offline) {
@@ -612,7 +690,7 @@ if ($Offline) {
 $manifest = @()
 $manifest += '# Portable toolchain manifest — generated by setup.ps1'
 $manifest += "# workspace: $RootDir"
-$manifest += "# arch: $ARCH   date: $(Get-Date -AsUTC -Format 'yyyy-MM-ddTHH:mm:ssZ')   selected: $($SelectedTools -join ' ')"
+$manifest += "# arch: $ARCH   date: $(Get-UtcStamp)   selected: $($SelectedTools -join ' ')"
 $manifest += ''
 $dotnetExe = Join-Path $ToolsDir 'dotnet\dotnet.exe'
 if (Test-Path $dotnetExe) { $manifest += "dotnet=$(& $dotnetExe --version 2>$null)" }

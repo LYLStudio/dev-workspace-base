@@ -61,7 +61,10 @@
 
     // --- Python：預設解譯器指向共享 venv（python/current）-----
     //  用 `venvswitch <name>` 切換 venv 後，重新開啟終端機或執行
-    //  "Python: Select Interpreter" 選取 python/current/bin/python。
+    //  "Python: Select Interpreter" 選取下面的路徑。
+    //  注意：Linux/macOS 的解譯器在 bin/python，Windows 在 Scripts\python.exe，
+    //  兩者是不同的鍵值，VS Code 會依目前 OS 自動挑選對應的一項。
     "python.defaultInterpreterPath": "${env:HOME}/.devtoolchain/python/current/bin/python",
+    "python.defaultInterpreterPath.windows": "${env:HOME}\\.devtoolchain\\python\\current\\Scripts\\python.exe",
     "python.terminal.activateEnvironment": true
 }

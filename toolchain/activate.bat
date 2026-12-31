@@ -23,39 +23,34 @@ if not exist "%ACTIVATE_PS1%" (
     exit /b 1
 )
 
-rem Run activate.ps1 in a child PowerShell and dump the resulting environment.
-rem We use a marker line to separate the script's stdout from the env dump.
-for /f "usebackq delims=" %%L in (`powershell -NoProfile -ExecutionPolicy Bypass -Command ^
-    ". '%ACTIVATE_PS1%' *> $null; ^
-     Write-Output '---ENV---'; ^
-     Get-ChildItem Env: | ForEach-Object { \"$($_.Name)=$($_.Value)\" }"`) do (
-    set "LINE=%%L"
-    if "!LINE!"=="---ENV---" (
-        set "IN_ENV=1"
-    ) else (
-        if defined IN_ENV (
-            rem Only re-apply the variables we care about (avoid clobbering
-            rem cmd.exe internals like =C:: or ProgramFiles(x86)).
-            echo !LINE! | findstr /b /r "^[A-Za-z_][A-Za-z0-9_]*=" >nul
-            if not errorlevel 1 (
-                for /f "tokens=1,* delims==" %%K in ("!LINE!") do (
-                    set "KEY=%%K"
-                    set "VAL=%%L"
-                    rem Strip the key= prefix from the value.
-                    set "VAL=!VAL:%%K=!"
-                    set "!KEY!=!VAL!"
-                )
-            )
-        )
-    )
-)
+rem Temp file that receives the KEY=VALUE lines from the child PowerShell.
+set "ENVFILE=%TEMP%\devtoolchain-env-%RANDOM%.txt"
 
-if not defined PATH (
+rem Run activate.ps1 in a child PowerShell, then dump ONLY the variables we
+rem manage (one KEY=VALUE per line) into the temp file. The child's stdout
+rem (the activation banner) is discarded — we never parse it.
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+    ". '%ACTIVATE_PS1%' *> $null; ^
+     $names = 'PATH','JAVA_HOME','DOTNET_ROOT','DOTNET_CLI_TELEMETRY_OPTOUT','NPM_CONFIG_PREFIX','VIRTUAL_ENV','UV_PYTHON_INSTALL_DIR'; ^
+     $lines = foreach ($n in $names) { if (Test-Path \"Env:$n\") { \"$n=\" + (Get-Item \"Env:$n\").Value } }; ^
+     Set-Content -Path '$ENVFILE' -Value $lines -Encoding UTF8"
+
+if not exist "%ENVFILE%" (
     echo [toolchain] failed to capture environment from activate.ps1
     exit /b 1
 )
 
-echo Portable toolchain activated (cmd.exe). Run 'deactivate' to leave.
+rem Re-apply each KEY=VALUE line to this cmd.exe session.
+rem (Values may contain '=' — split on the FIRST '=' only.)
+for /f "usebackq tokens=1,* delims==" %%K in ("%ENVFILE%") do (
+    set "VAL=%%L"
+    set "%%K=!VAL!"
+)
+
+del "%ENVFILE%" >nul 2>&1
+
+echo Portable toolchain activated (cmd.exe).
+echo   Note: venv helpers (venvnew/venvlist/venvswitch) are PowerShell-only.
 endlocal & (
     for %%K in (PATH JAVA_HOME DOTNET_ROOT DOTNET_CLI_TELEMETRY_OPTOUT NPM_CONFIG_PREFIX VIRTUAL_ENV UV_PYTHON_INSTALL_DIR) do set "%%K=!%%K!"
 )

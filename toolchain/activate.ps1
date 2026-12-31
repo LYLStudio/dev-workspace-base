@@ -33,8 +33,14 @@ if (-not (Test-Path $PC_TOOLS)) {
     Write-Host "[toolchain]   powershell -ExecutionPolicy Bypass -File toolchain\setup.ps1"
 }
 
-# --- Remember the original PATH so `deactivate` can restore it exactly -----
+# --- Remember the original environment so `deactivate` can restore it ------
+# Captured as a snapshot (not just PATH) so deactivate can also undo any
+# variable that activate.ps1 set but that did not exist before.
 $script:_PC_ORIG_PATH = $env:PATH
+$script:_PC_ORIG_ENV = @{}
+foreach ($n in 'JAVA_HOME','DOTNET_ROOT','DOTNET_CLI_TELEMETRY_OPTOUT','NPM_CONFIG_PREFIX','VIRTUAL_ENV','UV_PYTHON_INSTALL_DIR') {
+    if (Test-Path "Env:$n") { $script:_PC_ORIG_ENV[$n] = (Get-Item "Env:$n").Value }
+}
 
 # --- Build PATH (prepend toolchain ahead of any system versions) -----------
 $PC_NEWPATH = @()
@@ -83,11 +89,22 @@ if (Test-Path $pyCurrent) {
     $env:VIRTUAL_ENV = $pyCurrent
     $env:PATH = (Join-Path $pyCurrent 'Scripts') + ';' + $env:PATH
 }
+# (Get-ActiveVenvName is defined below and used by the banner at the end.)
 
 # --- Python virtualenv helpers ---------------------------------------------
 # All venvs live under %USERPROFILE%\.devtoolchain\python\<name>. `current` is
 # a junction to the active one. Switching is instant: it just re-points the
 # junction and fixes VIRTUAL_ENV / PATH in the current session.
+
+# Resolve the name that `python\current` points at. `Get-Item .Target` is the
+# reliable way to read a junction's target on Windows PowerShell 5.1.
+function Get-ActiveVenvName {
+    $cur = Join-Path $PC_TOOLS 'python\current'
+    if (-not (Test-Path $cur)) { return 'none' }
+    $item = Get-Item $cur -Force
+    if ($item.Target) { return ($item.Target | Split-Path -Leaf) }
+    return 'none'
+}
 
 function venvnew {
     param([Parameter(Mandatory)][string]$Name, [string]$PythonSpec)
@@ -101,10 +118,12 @@ function venvnew {
         Write-Host "[venv] '$Name' already exists — switching to it."
         venvswitch $Name; return
     }
-    $args = @('venv', $venv)
-    if ($PythonSpec) { $args += @('--python', $PythonSpec) }
+    # NOTE: do NOT name a local variable `$args` — that is PowerShell's
+    # automatic argument array and shadowing it inside a function is a bug farm.
+    $uvArgs = @('venv', $venv)
+    if ($PythonSpec) { $uvArgs += @('--python', $PythonSpec) }
     $env:UV_PYTHON_INSTALL_DIR = Join-Path $PC_TOOLS 'python'
-    & $uvbin @args
+    & $uvbin @uvArgs
     if ($LASTEXITCODE -ne 0) { Write-Host "[venv] failed to create venv '$Name'"; return }
     venvswitch $Name
     Write-Host "[venv] created and activated: $Name"
@@ -118,7 +137,7 @@ function venvswitch {
         Write-Host "[venv] venv '$Name' not found (see: venvlist)"; return
     }
     $cur = Join-Path $PC_TOOLS 'python\current'
-    if (Test-Path $cur) { Remove-Item -Recurse -Force $cur -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $cur) { Remove-Item -LiteralPath $cur -Recurse -Force -ErrorAction SilentlyContinue }
     New-Item -ItemType Junction -Path $cur -Target $venv | Out-Null
     $env:VIRTUAL_ENV = $venv
     # Put this venv's Scripts first (drop any stale venv bins we added).
@@ -130,13 +149,7 @@ function venvswitch {
 
 function venvlist {
     $pyDir = Join-Path $PC_TOOLS 'python'
-    $active = ''
-    $cur = Join-Path $pyDir 'current'
-    if (Test-Path $cur) {
-        $item = Get-Item $cur
-        $active = $item.Target | Split-Path -Leaf
-    }
-    if (-not $active) { $active = '.venv' }
+    $active = Get-ActiveVenvName
     Write-Host "Python venvs under $pyDir  (active: $active)"
     Get-ChildItem -Path $pyDir -Directory -ErrorAction SilentlyContinue | ForEach-Object {
         $name = $_.Name
@@ -160,15 +173,20 @@ function deactivate {
             $_ -notlike "$PC_TOOLS*"
         }) -join ';'
     }
-    Remove-Item Env:JAVA_HOME -ErrorAction SilentlyContinue
-    Remove-Item Env:DOTNET_ROOT -ErrorAction SilentlyContinue
-    Remove-Item Env:VIRTUAL_ENV -ErrorAction SilentlyContinue
-    Remove-Item Env:UV_PYTHON_INSTALL_DIR -ErrorAction SilentlyContinue
-    Remove-Item Env:NPM_CONFIG_PREFIX -ErrorAction SilentlyContinue
+    # Restore (or remove) each variable we touched, using the snapshot taken
+    # at activation time — so a pre-existing JAVA_HOME is put back, not deleted.
+    foreach ($n in 'JAVA_HOME','DOTNET_ROOT','DOTNET_CLI_TELEMETRY_OPTOUT','NPM_CONFIG_PREFIX','VIRTUAL_ENV','UV_PYTHON_INSTALL_DIR') {
+        if ($script:_PC_ORIG_ENV -and $script:_PC_ORIG_ENV.ContainsKey($n)) {
+            Set-Item -Path "Env:$n" -Value $script:_PC_ORIG_ENV[$n]
+        } else {
+            Remove-Item "Env:$n" -ErrorAction SilentlyContinue
+        }
+    }
     Remove-Item Function:deactivate -ErrorAction SilentlyContinue
     Remove-Item Function:venvnew -ErrorAction SilentlyContinue
     Remove-Item Function:venvlist -ErrorAction SilentlyContinue
     Remove-Item Function:venvswitch -ErrorAction SilentlyContinue
+    Remove-Item Function:Get-ActiveVenvName -ErrorAction SilentlyContinue
     Write-Host 'Portable toolchain deactivated.'
 }
 
@@ -177,12 +195,8 @@ $dn = if (Test-Path $dotnetDir) { $dotnetDir } else { '<not installed>' }
 $ja = if (Test-Path $jdkDir) { $jdkDir } else { '<not installed>' }
 $no = (Get-Command node -ErrorAction SilentlyContinue).Source
 $py = (Get-Command python -ErrorAction SilentlyContinue).Source
-$venvName = ''
-if (Test-Path $pyCurrent) {
-    $item = Get-Item $pyCurrent
-    $venvName = $item.Target | Split-Path -Leaf
-}
+$venvName = Get-ActiveVenvName
 Write-Host "  dotnet : $dn"
 Write-Host "  JAVA   : $ja"
 Write-Host "  node   : $(if ($no) { $no } else { '<not installed>' })"
-Write-Host "  python : $(if ($py) { $py } else { '<not installed>' })  [venv: $(if ($venvName) { $venvName } else { 'none' })]"
+Write-Host "  python : $(if ($py) { $py } else { '<not installed>' })  [venv: $venvName]"

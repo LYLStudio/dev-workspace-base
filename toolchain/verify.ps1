@@ -22,7 +22,8 @@ param(
     [string[]]$Tools
 )
 
-Set-StrictMode -Version Latest
+# NOTE: no Set-StrictMode — optional env vars ($env:DEVTOOLCHAIN_HOME,
+# $env:TOOLS) are read throughout and are unset on most machines.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
@@ -155,10 +156,10 @@ if (Test-Selected 'python') {
     if (Test-Path $exe) {
         $out = & $exe --version 2>&1
         $cur = Join-Path $ToolsDir 'python\current'
-        $active = ''
+        $active = 'none'
         if (Test-Path $cur) {
-            $item = Get-Item $cur
-            $active = $item.Target | Split-Path -Leaf
+            $item = Get-Item $cur -Force
+            if ($item.Target) { $active = $item.Target | Split-Path -Leaf }
         }
         Report 'Python (venv)' $true "$out  [active venv: $active]"
     } else {
@@ -174,25 +175,21 @@ if (Test-Selected 'python') {
 }
 
 # --- Optional: upstream comparison (delegates to setup.ps1) ---------------
+# setup.ps1 exposes -CheckUpdates as a *switch*, so we must pass `-CheckUpdates`
+# (not the bash-style `--check-updates`). We dot-source it in a child PowerShell
+# and read the exit code it sets.
 if ($CheckUpdates) {
     $setupPs1 = Join-Path $ScriptDir 'setup.ps1'
-    $toolArgs = $Selected -join ' '
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = 'powershell.exe'
-    $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$setupPs1`" --check-updates $toolArgs"
-    $psi.UseShellExecute = $false
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $p = [System.Diagnostics.Process]::Start($psi)
-    $stdout = $p.StandardOutput.ReadToEnd()
-    $stderr = $p.StandardError.ReadToEnd()
-    $p.WaitForExit()
-    if ($stdout) { Write-Host $stdout }
-    if ($stderr) { Write-Host $stderr }
-    if ($p.ExitCode -ne 0) {
+    $toolArgs = ($Selected | ForEach-Object { "'$_'" }) -join ','
+    $cmd = ". '$setupPs1' -CheckUpdates; exit `$global:LASTEXITCODE"
+    # Pass the tool list through the TOOLS env var (setup.ps1 honours it).
+    $env:TOOLS = $toolArgs
+    & powershell -NoProfile -ExecutionPolicy Bypass -Command $cmd
+    $rc = $LASTEXITCODE
+    if ($rc -ne 0) {
         Write-Host ''
         Write-Host ' Upstream check: at least one tool is behind.' -ForegroundColor Red
-        Write-Host " Suggested: `$env:FORCE=1; powershell -ExecutionPolicy Bypass -File toolchain\setup.ps1 --upgrade $($Selected -join ' ')"
+        Write-Host " Suggested: `$env:FORCE=1; powershell -ExecutionPolicy Bypass -File toolchain\setup.ps1 -Upgrade $($Selected -join ' ')"
         exit 1
     }
 }
