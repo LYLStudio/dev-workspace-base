@@ -6,11 +6,14 @@
 #          No arguments → verify everything.
 #          --check-updates  Also compare installed versions against upstream
 #                           releases (network required; exit 1 if behind).
+#          --help, -h       Show this usage.
+#          TOOLS="jdk,node" Env form of the tool list (CLI args win).
 set -uo pipefail
 
 # Toolchain lives in the shared user-level dir (default: ~/.devtoolchain).
+# (Named TOOLS_DIR to avoid shadowing the TOOLS env var used for tool selection.)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-TOOLS="${DEVTOOLCHAIN_HOME:-$HOME/.devtoolchain}"
+TOOLS_DIR="${DEVTOOLCHAIN_HOME:-$HOME/.devtoolchain}"
 
 pass=0; fail=0
 report() { # $1=name $2=ok(0/1) $3=version
@@ -35,20 +38,55 @@ normalize_tool() {
     *) echo "unknown" ;;
   esac
 }
+usage() {
+  cat <<'EOF'
+Usage: bash toolchain/verify.sh [tool ...] [--check-updates]
+
+Report the installed toolchain versions (existence + versions).
+
+  tool (one or more, order-independent):
+    dotnet    .NET SDK          (aliases: net)
+    jdk       JDK (Temurin)     (alias: java)
+    node      Node.js + npm     (aliases: nodejs, npm)
+    python    Python + uv venv  (aliases: py, uv)
+    all       everything        (alias: *)
+
+  No arguments            verify ALL tools (default)
+  --check-updates, -u     Also compare installed versions against upstream
+                          releases (network required; exit 1 if behind)
+  --help, -h, help        show this message
+
+Env overrides (optional):
+  DEVTOOLCHAIN_HOME=  Toolchain location (default: $HOME/.devtoolchain)
+  TOOLS="jdk,node"    Tool list as a comma-separated env var (CLI args win)
+EOF
+}
+
 CHECK_UPDATES=0
 SELECTED=()
-for arg in "$@"; do
-  case "$(printf '%s' "$arg" | tr '[:upper:]' '[:lower:]')" in
-    -u|--check-updates) CHECK_UPDATES=1; continue ;;
-  esac
-  t="$(normalize_tool "$(printf '%s' "$arg" | tr '[:upper:]' '[:lower:]')")"
-  case "$t" in
-    all) SELECTED=("${ALL_TOOLS[@]}"); break ;;
-    "")  continue ;;
-    unknown) echo "Unknown tool: '$arg' (valid: ${ALL_TOOLS[*]}, aliases: java, py, net, all)" >&2; exit 2 ;;
-    *)   SELECTED+=("$t") ;;
-  esac
-done
+if [[ $# -gt 0 ]]; then
+  for arg in "$@"; do
+    case "$(printf '%s' "$arg" | tr '[:upper:]' '[:lower:]')" in
+      -u|--check-updates) CHECK_UPDATES=1; continue ;;
+      -h|--help|help)     usage; exit 0 ;;
+    esac
+    t="$(normalize_tool "$(printf '%s' "$arg" | tr '[:upper:]' '[:lower:]')")"
+    case "$t" in
+      all) SELECTED=("${ALL_TOOLS[@]}"); break ;;
+      "")  continue ;;
+      unknown) echo "Unknown tool: '$arg' (valid: ${ALL_TOOLS[*]}, aliases: java, py, net, all)" >&2; exit 2 ;;
+      *)   SELECTED+=("$t") ;;
+    esac
+  done
+elif [[ -n "${TOOLS:-}" ]]; then
+  IFS=',' read -ra _tool_list <<< "${TOOLS//[[:space:]]/}"
+  for arg in "${_tool_list[@]}"; do
+    t="$(normalize_tool "$arg")"
+    [[ "$t" == "unknown" ]] && { echo "Unknown tool in TOOLS: '$arg' (valid: ${ALL_TOOLS[*]})" >&2; exit 2; }
+    [[ -z "$t" || "$t" == "all" ]] && continue
+    SELECTED+=("$t")
+  done
+fi
 [[ ${#SELECTED[@]} -eq 0 ]] && SELECTED=("${ALL_TOOLS[@]}")
 _seen=" "; _dedup=()
 for t in "${ALL_TOOLS[@]}"; do
@@ -64,9 +102,9 @@ echo "===================================================================="
 
 if [[ " ${SELECTED[*]} " == *" dotnet "* ]]; then
   # --- .NET ---
-  if [[ -x "$TOOLS/dotnet/dotnet" ]]; then
-    out="$("$TOOLS/dotnet/dotnet" --version 2>&1)"
-    sdk=$("$TOOLS/dotnet/dotnet" --list-sdks 2>/dev/null | tail -1)
+  if [[ -x "$TOOLS_DIR/dotnet/dotnet" ]]; then
+    out="$("$TOOLS_DIR/dotnet/dotnet" --version 2>&1)"
+    sdk=$("$TOOLS_DIR/dotnet/dotnet" --list-sdks 2>/dev/null | tail -1)
     report ".NET SDK" 0 "$out (SDKs: $sdk)"
   else
     report ".NET SDK" 1 "not installed (run: bash toolchain/setup.sh dotnet)"
@@ -75,9 +113,9 @@ fi
 
 if [[ " ${SELECTED[*]} " == *" jdk "* ]]; then
   # --- JDK ---
-  if [[ -x "$TOOLS/jdk/current/bin/java" ]]; then
-    out="$("$TOOLS/jdk/current/bin/java" -version 2>&1 | head -1)"
-    javac="$("$TOOLS/jdk/current/bin/javac" -version 2>&1)"
+  if [[ -x "$TOOLS_DIR/jdk/current/bin/java" ]]; then
+    out="$("$TOOLS_DIR/jdk/current/bin/java" -version 2>&1 | head -1)"
+    javac="$("$TOOLS_DIR/jdk/current/bin/javac" -version 2>&1)"
     report "JDK (Temurin)" 0 "$out | $javac"
   else
     report "JDK (Temurin)" 1 "not installed (run: bash toolchain/setup.sh jdk)"
@@ -86,9 +124,9 @@ fi
 
 if [[ " ${SELECTED[*]} " == *" node "* ]]; then
   # --- Node.js ---
-  if [[ -x "$TOOLS/node/current/bin/node" ]]; then
-    out="$("$TOOLS/node/current/bin/node" --version 2>&1)"
-    npmv="$("$TOOLS/node/current/bin/npm" --version 2>&1)"
+  if [[ -x "$TOOLS_DIR/node/current/bin/node" ]]; then
+    out="$("$TOOLS_DIR/node/current/bin/node" --version 2>&1)"
+    npmv="$("$TOOLS_DIR/node/current/bin/npm" --version 2>&1)"
     report "Node.js" 0 "$out (npm $npmv)"
   else
     report "Node.js" 1 "not installed (run: bash toolchain/setup.sh node)"
@@ -97,16 +135,16 @@ fi
 
 if [[ " ${SELECTED[*]} " == *" python "* ]]; then
   # --- Python (uv-managed) ---
-  if [[ -x "$TOOLS/python/current/bin/python" ]]; then
-    out="$("$TOOLS/python/current/bin/python" --version 2>&1)"
-    active="$(basename "$(readlink "$TOOLS/python/current" 2>/dev/null || echo .venv)")"
+  if [[ -x "$TOOLS_DIR/python/current/bin/python" ]]; then
+    out="$("$TOOLS_DIR/python/current/bin/python" --version 2>&1)"
+    active="$(basename "$(readlink "$TOOLS_DIR/python/current" 2>/dev/null || echo .venv)")"
     report "Python (venv)" 0 "$out  [active venv: $active]"
   else
     report "Python (venv)" 1 "not installed (run: bash toolchain/setup.sh python)"
   fi
 
-  if [[ -x "$TOOLS/uv/bin/uv" ]]; then
-    report "uv (Python manager)" 0 "$("$TOOLS/uv/bin/uv" --version 2>&1)"
+  if [[ -x "$TOOLS_DIR/uv/bin/uv" ]]; then
+    report "uv (Python manager)" 0 "$("$TOOLS_DIR/uv/bin/uv" --version 2>&1)"
   else
     report "uv (Python manager)" 1 "not installed (run: bash toolchain/setup.sh python)"
   fi

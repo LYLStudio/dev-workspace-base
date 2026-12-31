@@ -4,6 +4,9 @@
     //  工具鏈統一安裝在 ~/.devtoolchain（使用者層），所有專案共用。
     //  一次安裝：bash toolchain/setup.sh
     //  新專案初始化：直接複製本設定檔到 <project>/.vscode/settings.json 即可。
+    //
+    //  ★ 注意：本檔案與 templates/settings.json 內容應保持完全一致；
+    //    修改工具鏈設定時請同步兩份（templates/ 為單一來源）。
     // ============================================================
 
     // --- VS Code 整合終端機：注入 PATH 與 SDK 環境變數 ----------

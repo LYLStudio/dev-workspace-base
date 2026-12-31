@@ -1,4 +1,4 @@
-# 可攜式基礎開發環境（WSL2 / Linux + VS Code）
+# 可攜式基礎開發環境（Linux / WSL2 / macOS + VS Code）
 
 把 **dotnet 10 SDK**、**JDK 25（Eclipse Temurin，商業友善）**、
 **Node.js（最新穩定版）**、**Python（uv 管理、自包含、支援 venv 快速切換）**
@@ -6,6 +6,11 @@
 **同一台機器上的所有專案共用同一份工具鏈**，無需重複下載；
 新機器跑一次 `bash toolchain/setup.sh` 即可重建，
 **不需要**修改系統設定，也**不需要**在 VS Code 做任何複雜加工。
+
+> 支援平台：**Linux（含 WSL2）** 與 **macOS（Intel x64 / Apple Silicon arm64）**。
+> `setup.sh` 會自動偵測 OS 與架構並下載對應的官方建置；
+> 四套工具鏈（.NET / Temurin / Node.js / uv+CPython）皆有 x64 與 arm64 原生版本。
+> CI（`.github/workflows/ci.yml`）在 ubuntu-latest 與 macos-latest 上持續驗證。
 
 > 環境包的資產分兩層：
 > - `toolchain/`（腳本，隨任一專案複製即可用）
@@ -26,7 +31,7 @@ my-project/
 ~/.devtoolchain/
 ├── dotnet/           # .NET 10 SDK（含 shared frameworks、SDKs）
 ├── jdk/current -> jdk-25.x.y.z+z    #  Eclipse Temurin 25
-├── node/current -> node-vX.Y.Z-linux-arch
+├── node/current -> node-vX.Y.Z-{os}-{arch}   # os=linux|darwin, arch=x64|arm64
 ├── uv/bin/uv         # uv（Python 解譯器／套件管理器，單一靜態二進位）
 └── python/
     ├── .venv/        #   預設虛擬環境
@@ -154,9 +159,13 @@ scp -r dev-workspace-base/ user@newbox:~/   # 任一專案即可
 git clone <repo> && cd dev-workspace-base && bash toolchain/setup.sh
 ```
 
-> 注意：venv 內的部分元資料（如 `pyvenv.cfg` 的 `home`）可能寫入絕對路徑，
-> 跨機器搬移後若遇到路徑問題，用 `venvnew <name>` 重建即可（`uv` 會保留
-> 已下載的解譯器，重建速度很快）。
+> 注意：
+> - **方式 A 僅適用於「同 OS + 同架構」**（例如 Linux x64 → Linux x64）。
+>   跨 OS（Linux ↔ macOS）或跨架構（x64 ↔ arm64）搬移時，二進位不相容，
+>   請改用方式 B 到新機器重跑 `setup.sh`（會自動下載對應 OS/架構的建置）。
+> - venv 內的部分元資料（如 `pyvenv.cfg` 的 `home`）可能寫入絕對路徑，
+>   跨機器搬移後若遇到路徑問題，用 `venvnew <name>` 重建即可（`uv` 會保留
+>   已下載的解譯器，重建速度很快）。
 
 ## 在終端機裡使用（不用 VS Code）
 

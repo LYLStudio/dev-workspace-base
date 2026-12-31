@@ -55,8 +55,19 @@ WARN() { printf '\033[1;33m[warn]\033[0m %s\n' "$*"; }
 ERR()  { printf '\033[1;31m[fail]\033[0m %s\n' "$*" >&2; }
 
 # ---------------------------------------------------------------------------
-# 1. Architecture detection  (x86_64 -> x64, aarch64/arm64 -> arm64)
+# 1. OS + architecture detection
+#    OS:  linux | darwin (macOS)  — everything else is rejected up front.
+#    Arch: x86_64 -> x64, aarch64/arm64 -> arm64
 # ---------------------------------------------------------------------------
+detect_os() {
+  local s
+  s="$(uname -s)"
+  case "$s" in
+    Linux)  echo "linux" ;;
+    Darwin) echo "darwin" ;;
+    *) ERR "Unsupported operating system: $s (supported: Linux, macOS)"; return 1 ;;
+  esac
+}
 detect_arch() {
   local m
   m="$(uname -m)"
@@ -66,8 +77,9 @@ detect_arch() {
     *) ERR "Unsupported CPU architecture: $m"; return 1 ;;
   esac
 }
+OS="$(detect_os)"
 ARCH="$(detect_arch)"
-LOG "CPU architecture: $ARCH"
+LOG "OS: $OS   CPU architecture: $ARCH"
 
 # ---------------------------------------------------------------------------
 # 2b. Help / usage  (defined early so --help can exit before heavy work)
@@ -134,8 +146,19 @@ done
 # ---------------------------------------------------------------------------
 need() { command -v "$1" >/dev/null 2>&1 || { ERR "required tool missing: $1 (install it and retry)"; exit 1; }; }
 if [[ "${OFFLINE:-0}" != "1" ]]; then
-  need curl; need tar; need gunzip
+  need curl; need tar
 fi
+
+# Portable SHA-256 (Linux: sha256sum, macOS: shasum, fallback: openssl).
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  else
+    openssl dgst -sha256 -r "$1" | awk '{print $1}'
+  fi
+}
 mkdir -p "$TOOLS_DIR"
 VERSIONS_FILE="$TOOLS_DIR/versions.txt"
 
@@ -145,6 +168,11 @@ VERSIONS_FILE="$TOOLS_DIR/versions.txt"
 #     else everything.
 # ---------------------------------------------------------------------------
 ALL_TOOLS=(dotnet jdk node python)
+
+# Default Python line when PYTHON_VERSION is not set. Single source of truth
+# for both the installer (install_python) and the upstream check
+# (upstream_python) so the two can never drift apart.
+DEFAULT_PYTHON_VERSION="${PYTHON_VERSION:-3.13}"
 
 # Normalise aliases: java->jdk, py/python3->python, net->dotnet
 normalize_tool() {
@@ -222,6 +250,8 @@ install_dotnet() {
     OK ".NET SDK already installed ($( "$dest/dotnet" --version 2>/dev/null ))"
     return 0
   fi
+  # FORCE: remove the previous install first so no stale SDKs linger.
+  [[ "${FORCE:-0}" == "1" ]] && rm -rf "$dest"
   LOG "Installing .NET SDK (channel ${DOTNET_CHANNEL:-10.0}) -> $dest"
   local dl="$TOOLS_DIR/.dotnet-install.sh"
   curl -fsSL "https://dot.net/v1/dotnet-install.sh" -o "$dl"
@@ -245,16 +275,34 @@ install_jdk() {
     OK "JDK already installed ($( "$current" -version 2>&1 | head -1 ))"
     return 0
   fi
-  LOG "Resolving latest Temurin JDK ${major} (linux/$ARCH) via Adoptium API..."
+  LOG "Resolving latest Temurin JDK ${major} (${OS}/${ARCH}) via Adoptium API..."
   # Adoptium API returns JSON array; we pull the first (latest GA) "link".
   local json url
-  json="$(curl -fsSL "https://api.adoptium.net/v3/assets/latest/${major}/hotspot?architecture=${ARCH}&image_type=jdk&os=linux")" || {
+  json="$(curl -fsSL "https://api.adoptium.net/v3/assets/latest/${major}/hotspot?architecture=${ARCH}&image_type=jdk&os=${OS}")" || {
     ERR "Failed to query Adoptium API for JDK ${major}"; return 1; }
-  url="$(printf '%s' "$json" | grep -oE 'https://[^"]*tar\.gz' | head -1)"
+  # `|| true`: under `set -o pipefail` a no-match grep would abort the script
+  # before the friendly error below could fire.
+  url="$(printf '%s' "$json" | grep -oE 'https://[^"]*tar\.gz' | head -1 || true)"
   [[ -n "$url" ]] || { ERR "No JDK ${major} download URL found"; return 1; }
+  # SHA-256 published by the API for the same (first/latest) entry.
+  local expected_sha
+  expected_sha="$(printf '%s' "$json" | grep -oE '"checksum": *"[a-f0-9]{64}"' | head -1 | grep -oE '[a-f0-9]{64}' || true)"
+  # FORCE: remove the previous install first so no stale JDKs linger.
+  [[ "${FORCE:-0}" == "1" ]] && rm -rf "$dest"
   LOG "Downloading: $url"
   local tmp; tmp="$(mktemp -d)"
   curl -fsSL "$url" -o "$tmp/jdk.tar.gz"
+  if [[ -n "$expected_sha" ]]; then
+    local actual_sha
+    actual_sha="$(sha256_of "$tmp/jdk.tar.gz")"
+    if [[ "$actual_sha" != "$expected_sha" ]]; then
+      ERR "JDK SHA-256 mismatch (expected $expected_sha, got $actual_sha)"
+      rm -rf "$tmp"; return 1
+    fi
+    OK "JDK SHA-256 verified"
+  else
+    WARN "No checksum in Adoptium response — skipping JDK SHA-256 verification"
+  fi
   local ver; ver="$(basename "$url" .tar.gz)"          # e.g. OpenJDK25U-jdk_x64_linux_hotspot_25.0.4.1_1
   mkdir -p "$dest"
   # Note: the versioned inner dir is only known AFTER extraction (see below);
@@ -263,8 +311,24 @@ install_jdk() {
   tar -xzf "$tmp/jdk.tar.gz" -C "$dest"
   # The tarball's inner directory name (e.g. jdk-25.0.4.1+1) does not always
   # match the download URL name — resolve the REAL directory on disk.
-  local verpat; verpat="$(printf '%s' "$ver" | grep -oE '[0-9][0-9.]*_[0-9]+$' | sed 's/_/+/g')"
-  dir="$(ls -1 "$dest" | grep -vE '^(current|\..*|.*\.)$' | grep -F "$verpat" | head -1)"
+  local verpat dir="" d base
+  verpat="$(printf '%s' "$ver" | grep -oE '[0-9][0-9.]*_[0-9]+$' | sed 's/_/+/g')"
+  for d in "$dest"/*; do
+    [[ -d "$d" ]] || continue
+    base="${d##*/}"
+    [[ "$base" == "jdk-${verpat}" ]] && { dir="$base"; break; }
+  done
+  # Fallback: substring match (covers unusual inner-dir naming).
+  if [[ -z "$dir" ]]; then
+    for d in "$dest"/*; do
+      [[ -d "$d" ]] || continue
+      base="${d##*/}"
+      case "$base" in
+        current|.*) continue ;;
+        *"$verpat"*) dir="$base"; break ;;
+      esac
+    done
+  fi
   [[ -n "$dir" ]] || { ERR "JDK extraction layout unexpected in $dest"; ls -1 "$dest"; return 1; }
   rm -rf "$dest/current" && ln -s "$dir" "$dest/current"
   rm -rf "$tmp"
@@ -297,20 +361,51 @@ install_node() {
     [[ -n "$ver" ]] || { ERR "Could not resolve latest Node version"; return 1; }
   fi
   LOG "Installing Node.js $ver -> $dest"
-  local url="https://nodejs.org/dist/${ver}/node-${ver}-linux-${ARCH}.tar.xz"
+  # FORCE: remove the previous install first so no stale Node builds linger.
+  [[ "${FORCE:-0}" == "1" ]] && rm -rf "$dest"
+  local url="https://nodejs.org/dist/${ver}/node-${ver}-${OS}-${ARCH}.tar.xz"
   local tmp; tmp="$(mktemp -d)"
   mkdir -p "$dest"
   if ! curl -fsSL "$url" -o "$tmp/node.tar.xz"; then
     # Fallback: some very new builds only ship .tar.gz
-    url="https://nodejs.org/dist/${ver}/node-${ver}-linux-${ARCH}.tar.gz"
+    url="https://nodejs.org/dist/${ver}/node-${ver}-${OS}-${ARCH}.tar.gz"
     curl -fsSL "$url" -o "$tmp/node.tar.gz"
+  fi
+  # Verify against the official SHASUMS256.txt (best effort: warn if the
+  # checksum file itself cannot be fetched).
+  local fname
+  if [[ -f "$tmp/node.tar.xz" ]]; then fname="node-${ver}-${OS}-${ARCH}.tar.xz"; else fname="node-${ver}-${OS}-${ARCH}.tar.gz"; fi
+  if curl -fsSL "https://nodejs.org/dist/${ver}/SHASUMS256.txt" -o "$tmp/SHASUMS256.txt"; then
+    local expected_sha actual_sha
+    expected_sha="$(awk -v f="$fname" '$2 == f {print $1}' "$tmp/SHASUMS256.txt" | head -1)"
+    if [[ -n "$expected_sha" ]]; then
+      actual_sha="$(sha256_of "$tmp/$fname")"
+      if [[ "$actual_sha" != "$expected_sha" ]]; then
+        ERR "Node.js SHA-256 mismatch (expected $expected_sha, got $actual_sha)"
+        rm -rf "$tmp"; return 1
+      fi
+      OK "Node.js SHA-256 verified"
+    else
+      WARN "No checksum entry for $fname — skipping Node.js SHA-256 verification"
+    fi
+  else
+    WARN "Could not fetch SHASUMS256.txt — skipping Node.js SHA-256 verification"
   fi
   if [[ -f "$tmp/node.tar.xz" ]]; then
     tar -xJf "$tmp/node.tar.xz" -C "$dest"
   else
     tar -xzf "$tmp/node.tar.gz" -C "$dest"
   fi
-  local dir; dir="$(ls -1 "$dest" | grep "^node-${ver}-linux" | head -1)"
+  local dir="" d base
+  for d in "$dest"/*; do
+    [[ -d "$d" ]] || continue
+    base="${d##*/}"
+    case "$base" in
+      current|.*) continue ;;
+      "node-${ver}-${OS}"*) dir="$base"; break ;;
+    esac
+  done
+  [[ -n "$dir" ]] || { ERR "Node.js extraction layout unexpected in $dest"; ls -1 "$dest"; return 1; }
   rm -rf "$dest/current" && ln -s "$dir" "$dest/current"
   rm -rf "$tmp"
   OK "Node.js installed: $( "$dest/current/bin/node" --version ) (npm $( "$dest/current/bin/npm" --version ))"
@@ -337,7 +432,9 @@ install_python() {
   fi
   if [[ ! -x "$uv_dir/uv" && ! -x "$uv_dir/bin/uv" ]]; then
     LOG "Installing uv (Python package manager) -> $uv_dir"
-    curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR="$uv_dir" sh
+    # --no-modify-path: never let the installer touch shell rc files
+    # (design goal: no system writes; PATH is provided by activate.sh).
+    curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR="$uv_dir" sh -s -- --no-modify-path
   fi
   if [[ -x "$uv_dir/uv" && ! -x "$uv_dir/bin/uv" ]]; then
     mkdir -p "$uv_dir/bin"
@@ -354,9 +451,8 @@ install_python() {
   #     self-contained download under UV_PYTHON_INSTALL_DIR — NOT the system
   #     python). We pin to a recent stable CPython so the workspace is
   #     portable; override with PYTHON_VERSION=3.12 etc. if you need another.
-  local want_minor="${want#3.}"        # "3.13" -> "13"; "3.13.5" -> "13.5"; "" -> ""
   if [[ -z "$want" ]]; then
-    want="3.13"                        # default: a recent stable line
+    want="$DEFAULT_PYTHON_VERSION"     # default: a recent stable line
   fi
   LOG "Ensuring uv-managed Python $want is available..."
   "$uvbin" python install "$want" >/dev/null
@@ -401,7 +497,7 @@ upstream_dotnet() {
 
 upstream_jdk() {
   local major="${JDK_VERSION:-25}" j ver
-  j="$(curl -fsSL --max-time 15 "https://api.adoptium.net/v3/assets/latest/${major}/hotspot?architecture=${ARCH}&image_type=jdk&os=linux" 2>/dev/null)" || return 1
+  j="$(curl -fsSL --max-time 15 "https://api.adoptium.net/v3/assets/latest/${major}/hotspot?architecture=${ARCH}&image_type=jdk&os=${OS}" 2>/dev/null)" || return 1
   ver="$(printf '%s' "$j" | sed -n 's/.*"semver": "\([^"]*\)".*/\1/p' | head -1)"
   [[ -n "$ver" ]] || return 1
   printf 'Temurin %s (major %s)\n' "$ver" "$major"
@@ -424,20 +520,48 @@ upstream_node() {
 }
 
 upstream_python() {
+  local want="${PYTHON_VERSION:-$DEFAULT_PYTHON_VERSION}"
   if [[ -n "${PYTHON_VERSION:-}" ]]; then
     printf 'pinned %s (locked by PYTHON_VERSION)\n' "${PYTHON_VERSION}"; return 0
   fi
   # python.org API filters are unreliable (version field is numeric); fetch
-  # all releases and pick the 3.13.x entry with the newest release_date.
-  local j ver
+  # all releases and pick the newest point release of the default line.
+  local j ver want_re
+  want_re="${want//./\\.}"   # escape dots so the version is matched literally
   j="$(curl -fsSL --max-time 20 "https://www.python.org/api/v2/downloads/release/?ordering=-upload_date" 2>/dev/null)" || return 1
   ver="$(printf '%s' "$j" | tr '}' '\n' \
-         | grep -E '"name":"Python 3\.13\.[0-9]+"' \
-         | grep -oE '"name":"Python 3\.13\.[0-9]+"|"release_date":"[^"]+"' \
+         | grep -E "\"name\":\"Python ${want_re}\.[0-9]+\"" \
+         | grep -oE "\"name\":\"Python ${want_re}\.[0-9]+\"|\"release_date\":\"[^\"]+\"" \
          | paste - - | sort -t'"' -k5 | tail -1 \
          | sed -n 's/.*"name":"Python \([^"]*\)".*/\1/p')"
   [[ -n "$ver" ]] || return 1
   printf 'CPython %s\n' "$ver"
+}
+
+# --- Portable version comparison (BSD sort on macOS lacks -V) -------------
+# ver_lt A B  ->  returns 0 if A < B, 1 otherwise.
+#   * dot-separated numeric segments compared numerically (10.0.2 < 10.0.10)
+#   * missing segments count as 0 (1.2 == 1.2.0)
+#   * if all numeric segments are equal, fall back to a lexicographic
+#     comparison of the full strings so build-metadata suffixes still order
+#     correctly (10.0.0+1 < 10.0.0+2).
+ver_lt() {
+  local a="$1" b="$2"
+  [[ -z "$a" || -z "$b" || "$a" == "$b" ]] && return 1
+  local IFS=.
+  local -a pa=() pb=()
+  read -ra pa <<< "$a"
+  read -ra pb <<< "$b"
+  local i na nb
+  for ((i = 0; i < ${#pa[@]} || i < ${#pb[@]}; i++)); do
+    na="${pa[i]:-0}"; nb="${pb[i]:-0}"
+    na="${na%%[!0-9]*}"; nb="${nb%%[!0-9]*}"   # strip non-numeric suffixes
+    na="${na:-0}"; nb="${nb:-0}"
+    if (( 10#$na < 10#$nb )); then return 0; fi
+    if (( 10#$na > 10#$nb )); then return 1; fi
+  done
+  # Numeric parts equal — compare full strings (handles +build metadata).
+  [[ "$a" < "$b" ]]
 }
 
 # --- Compare one tool; sets globals C_INSTALLED / C_UPSTREAM / C_STATUS ---
@@ -469,39 +593,33 @@ compare_tool() {
   case "$t" in
     dotnet)
       # installed vs latest runtime (channel minor): compare X.Y.Z numerically
-      local cur minor
-      minor="$(printf '%s' "$inst" | sed 's/^\([0-9]*\.[0-9]*\)\..*/\1/')"
-      local upminor
+      local cur upminor
       upminor="$(printf '%s' "$up" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
       if [[ -n "$upminor" ]]; then
         cur="${inst% *}"
-        # behind  ⇔  installed < upstream  ⇔  sort puts installed first
-        [[ "$(printf '%s\n%s\n' "$cur" "$upminor" | sort -V | head -1)" == "$cur" && "$cur" != "$upminor" ]] \
-          && C_STATUS="behind" || C_STATUS="ok"
+        # behind  ⇔  installed < upstream
+        if ver_lt "$cur" "$upminor"; then C_STATUS="behind"; else C_STATUS="ok"; fi
       fi ;;
     jdk)
       local cv uvv
       cv="$(printf '%s' "$inst" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
       uvv="$(printf '%s' "$up"   | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
       if [[ -n "$cv" && -n "$uvv" ]]; then
-        [[ "$(printf '%s\n%s\n' "$cv" "$uvv" | sort -V | head -1)" == "$cv" && "$cv" != "$uvv" ]] \
-          && C_STATUS="behind" || C_STATUS="ok"
+        if ver_lt "$cv" "$uvv"; then C_STATUS="behind"; else C_STATUS="ok"; fi
       fi ;;
     node)
       local cv uvv
       cv="$(printf '%s' "$inst" | sed 's/^v//' | tr -d ' ')"
       uvv="$(printf '%s' "$up"   | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
       if [[ -n "$cv" && -n "$uvv" ]]; then
-        [[ "$(printf '%s\n%s\n' "$cv" "$uvv" | sort -V | head -1)" == "$cv" && "$cv" != "$uvv" ]] \
-          && C_STATUS="behind" || C_STATUS="ok"
+        if ver_lt "$cv" "$uvv"; then C_STATUS="behind"; else C_STATUS="ok"; fi
       fi ;;
     python)
       local cv uvv
       cv="$(printf '%s' "$inst" | grep -oE '3\.[0-9]+\.[0-9]+' | head -1)"
       uvv="$(printf '%s' "$up"   | grep -oE '3\.[0-9]+\.[0-9]+' | head -1)"
       if [[ -n "$cv" && -n "$uvv" ]]; then
-        [[ "$(printf '%s\n%s\n' "$cv" "$uvv" | sort -V | head -1)" == "$cv" && "$cv" != "$uvv" ]] \
-          && C_STATUS="behind" || C_STATUS="ok"
+        if ver_lt "$cv" "$uvv"; then C_STATUS="behind"; else C_STATUS="ok"; fi
       fi ;;
   esac
 }

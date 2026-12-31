@@ -27,20 +27,27 @@ _PC_TOOLS="${DEVTOOLCHAIN_HOME:-$HOME/.devtoolchain}"
 
 # --- Deactivate a previously activated toolchain --------------------------
 deactivate() {
-  # Unset the PATH entries we added (they are exactly these prefixes).
-  PATH="${PATH//$_PC_TOOLS\/dotnet\///}"
-  PATH="${PATH//$_PC_TOOLS\/jdk\/current\/bin\///}"
-  PATH="${PATH//$_PC_TOOLS\/node\/current\/bin\///}"
-  PATH="${PATH//$_PC_TOOLS\/uv\/bin\///}"
-  PATH="${PATH//$_PC_TOOLS\/python\/current\/bin\///}"
-  unset JAVA_HOME DOTNET_ROOT VIRTUAL_ENV UV_PYTHON_INSTALL_DIR _PC_TOOLS
-  # Remove any "path (via portable-toolchain)" markers if present.
+  # Restore the PATH captured at activation time (safer than pattern-stripping:
+  # a user's original PATH may legitimately contain these same directories).
+  if [[ -n "${_PC_ORIG_PATH:-}" ]]; then
+    PATH="$_PC_ORIG_PATH"
+  else
+    # Fallback (e.g. activate.sh was partially sourced): strip our prefixes.
+    PATH="${PATH//$_PC_TOOLS\/dotnet\///}"
+    PATH="${PATH//$_PC_TOOLS\/jdk\/current\/bin\///}"
+    PATH="${PATH//$_PC_TOOLS\/node\/current\/bin\///}"
+    PATH="${PATH//$_PC_TOOLS\/uv\/bin\///}"
+    PATH="${PATH//$_PC_TOOLS\/python\/current\/bin\///}"
+  fi
+  unset JAVA_HOME DOTNET_ROOT VIRTUAL_ENV UV_PYTHON_INSTALL_DIR _PC_TOOLS _PC_ORIG_PATH
   export PATH
   unset -f deactivate venvnew venvlist venvswitch 2>/dev/null || true
   echo "Portable toolchain deactivated."
 }
 
 # --- Build PATH (prepend toolchain ahead of any system versions) ----------
+# Remember the original PATH so `deactivate` can restore it exactly.
+_PC_ORIG_PATH="$PATH"
 _PC_NEWPATH=""
 [[ -d "$_PC_TOOLS/dotnet" ]]            && _PC_NEWPATH="$_PC_TOOLS/dotnet:$_PC_NEWPATH"
 [[ -d "$_PC_TOOLS/jdk/current/bin" ]]   && _PC_NEWPATH="$_PC_TOOLS/jdk/current/bin:$_PC_NEWPATH"
@@ -122,6 +129,9 @@ venvlist() {
   active="$(basename "$(readlink "$_PC_TOOLS/python/current" 2>/dev/null || echo .venv)")"
   echo "Python venvs under $_PC_TOOLS/python/  (active: $active)"
   local entry name mark
+  # zsh (macOS default shell) aborts on unmatched globs (NOMATCH); enable
+  # null_glob locally so the loop simply skips when a pattern has no match.
+  if [[ -n "${ZSH_VERSION:-}" ]]; then setopt local_options null_glob; fi
   for entry in "$_PC_TOOLS/python"/* "$_PC_TOOLS/python"/.[!.]* "$_PC_TOOLS/python"/..?*; do
     [[ -e "$entry" ]] || continue
     name="${entry##*/}"

@@ -1,0 +1,62 @@
+# CI — 驗證可攜式工具鏈腳本在 Linux 與 macOS 上皆可安裝並通過驗證。
+#
+# 流程：
+#   1. shellcheck 靜態檢查三個腳本
+#   2. bash toolchain/setup.sh   （完整安裝四套工具鏈到 ~/.devtoolchain）
+#   3. bash toolchain/verify.sh  （存在性 + 版本報表）
+#   4. source toolchain/activate.sh 後執行 sample/ 下四個最小範例
+#
+# matrix 同時覆蓋 x64（ubuntu-latest）與 arm64（macos-latest），
+# 即為 macOS 跨平台支援的持續驗證。
+name: ci
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  toolchain:
+    name: ${{ matrix.os }} (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest   # Linux x64
+            arch: x64
+          - os: macos-latest    # macOS arm64 (Apple Silicon)
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: ShellCheck
+        run: |
+          shellcheck -S warning toolchain/setup.sh toolchain/verify.sh
+          # activate.sh 是為 source 而寫（無 shebang），以 bash 語法檢查
+          shellcheck -S warning -s bash toolchain/activate.sh
+
+      - name: Install toolchain
+        run: bash toolchain/setup.sh
+
+      - name: Verify toolchain
+        run: bash toolchain/verify.sh
+
+      - name: Run sample projects
+        run: |
+          source toolchain/activate.sh
+          set -e
+          echo "--- .NET ---"
+          (cd sample/dotnet && dotnet run)
+          echo "--- Java ---"
+          (cd sample/java && javac -d build Hello.java && java -cp build Hello)
+          echo "--- Node ---"
+          (cd sample/node && node hello.js)
+          echo "--- Python ---"
+          (cd sample/python && python hello.py)
+
+      - name: Check upstream (informational)
+        run: bash toolchain/setup.sh --check-updates || true

@@ -7,8 +7,10 @@ obj/
 dist/
 out/
 target/
+build/
 *.o
 *.so
+*.class
 node_modules/
 *.log
 

@@ -1,1 +1,1 @@
-Console.WriteLine($"Hello from .NET {Environment.Version} (portable SDK in ./tools)");
+Console.WriteLine($"Hello from .NET {Environment.Version} (portable SDK in ~/.devtoolchain)");
