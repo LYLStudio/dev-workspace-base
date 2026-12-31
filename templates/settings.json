@@ -34,6 +34,17 @@
         "VIRTUAL_ENV": "${env:HOME}/.devtoolchain/python/current",
         "UV_PYTHON_INSTALL_DIR": "${env:HOME}/.devtoolchain/python"
     },
+    // Windows：路徑分隔符號為 ';'，且 python 的執行檔在 Scripts\ 子目錄下。
+    // 注意：VS Code 核心在 Windows 上同樣支援 ${env:HOME}（對應 %USERPROFILE%）。
+    "terminal.integrated.env.windows": {
+        "PATH": "${env:HOME}\\.devtoolchain\\uv;${env:HOME}\\.devtoolchain\\python\\current\\Scripts;${env:HOME}\\.devtoolchain\\dotnet;${env:HOME}\\.devtoolchain\\jdk\\current\\bin;${env:HOME}\\.devtoolchain\\node\\current;${env:PATH}",
+        "JAVA_HOME": "${env:HOME}\\.devtoolchain\\jdk\\current",
+        "DOTNET_ROOT": "${env:HOME}\\.devtoolchain\\dotnet",
+        "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
+        "NPM_CONFIG_PREFIX": "${env:HOME}\\.devtoolchain\\node\\current",
+        "VIRTUAL_ENV": "${env:HOME}\\.devtoolchain\\python\\current",
+        "UV_PYTHON_INSTALL_DIR": "${env:HOME}\\.devtoolchain\\python"
+    },
 
     // --- Java：將語言伺服器與編譯指向共享 JDK（Temurin 25）-----
     //  (java.home 已棄用，改用 java.jdt.ls.java.home)

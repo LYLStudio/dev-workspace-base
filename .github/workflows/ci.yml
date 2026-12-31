@@ -1,13 +1,14 @@
-# CI — 驗證可攜式工具鏈腳本在 Linux 與 macOS 上皆可安裝並通過驗證。
+# CI — 驗證可攜式工具鏈腳本在 Linux、macOS 與 Windows 上皆可安裝並通過驗證。
 #
 # 流程：
-#   1. shellcheck 靜態檢查三個腳本
-#   2. bash toolchain/setup.sh   （完整安裝四套工具鏈到 ~/.devtoolchain）
-#   3. bash toolchain/verify.sh  （存在性 + 版本報表）
-#   4. source toolchain/activate.sh 後執行 sample/ 下四個最小範例
+#   1. shellcheck 靜態檢查 bash 腳本（Linux/macOS job）
+#      PowerShell 語法檢查（Windows job，使用 PSScriptAnalyzer）
+#   2. bash toolchain/setup.sh / setup.ps1 （完整安裝四套工具鏈）
+#   3. bash toolchain/verify.sh / verify.ps1 （存在性 + 版本報表）
+#   4. source toolchain/activate.sh / activate.ps1 後執行 sample/ 下四個最小範例
 #
-# matrix 同時覆蓋 x64（ubuntu-latest）與 arm64（macos-latest），
-# 即為 macOS 跨平台支援的持續驗證。
+# matrix 同時覆蓋 x64（ubuntu-latest、windows-latest）與 arm64（macos-latest），
+# 即為跨平台支援的持續驗證。
 name: ci
 
 on:
@@ -25,27 +26,53 @@ jobs:
         include:
           - os: ubuntu-latest   # Linux x64
             arch: x64
+            shell: bash
           - os: macos-latest    # macOS arm64 (Apple Silicon)
             arch: arm64
+            shell: bash
+          - os: windows-latest  # Windows x64
+            arch: x64
+            shell: pwsh
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: ShellCheck
+      - name: ShellCheck (bash scripts)
+        if: matrix.shell == 'bash'
         run: |
           shellcheck -S warning toolchain/setup.sh toolchain/verify.sh
           # activate.sh 是為 source 而寫（無 shebang），以 bash 語法檢查
           shellcheck -S warning -s bash toolchain/activate.sh
 
-      - name: Install toolchain
+      - name: PowerShell syntax check
+        if: matrix.shell == 'pwsh'
+        shell: pwsh
+        run: |
+          Install-Module -Name PSScriptAnalyzer -Scope CurrentUser -Force
+          Invoke-ScriptAnalyzer -Path toolchain/setup.ps1, toolchain/activate.ps1, toolchain/verify.ps1 -Severity Error,Warning
+
+      - name: Install toolchain (bash)
+        if: matrix.shell == 'bash'
         run: bash toolchain/setup.sh
 
-      - name: Verify toolchain
+      - name: Install toolchain (PowerShell)
+        if: matrix.shell == 'pwsh'
+        shell: pwsh
+        run: ./toolchain/setup.ps1
+
+      - name: Verify toolchain (bash)
+        if: matrix.shell == 'bash'
         run: bash toolchain/verify.sh
 
-      - name: Run sample projects
+      - name: Verify toolchain (PowerShell)
+        if: matrix.shell == 'pwsh'
+        shell: pwsh
+        run: ./toolchain/verify.ps1
+
+      - name: Run sample projects (bash)
+        if: matrix.shell == 'bash'
         run: |
           source toolchain/activate.sh
           set -e
@@ -58,5 +85,26 @@ jobs:
           echo "--- Python ---"
           (cd sample/python && python hello.py)
 
+      - name: Run sample projects (PowerShell)
+        if: matrix.shell == 'pwsh'
+        shell: pwsh
+        run: |
+          . ./toolchain/activate.ps1
+          $ErrorActionPreference = 'Stop'
+          Write-Host "--- .NET ---"
+          Push-Location sample/dotnet; dotnet run; Pop-Location
+          Write-Host "--- Java ---"
+          Push-Location sample/java; javac -d build Hello.java; java -cp build Hello; Pop-Location
+          Write-Host "--- Node ---"
+          Push-Location sample/node; node hello.js; Pop-Location
+          Write-Host "--- Python ---"
+          Push-Location sample/python; python hello.py; Pop-Location
+
       - name: Check upstream (informational)
-        run: bash toolchain/setup.sh --check-updates || true
+        shell: ${{ matrix.shell }}
+        run: |
+          if ('${{ matrix.shell }}' -eq 'bash') {
+            bash toolchain/setup.sh --check-updates || true
+          } else {
+            ./toolchain/setup.ps1 -CheckUpdates || true
+          }
