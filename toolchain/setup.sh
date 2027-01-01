@@ -242,6 +242,63 @@ tool_selected() {
 LOG "Selected tools: ${SELECTED_TOOLS[*]}"
 
 # ---------------------------------------------------------------------------
+# 2d. Shared-library health check
+#     On minimal Linux distros (RHEL/Alma/Rocky base images, slim containers)
+#     the SDK binaries reference SYSTEM shared libraries that are not
+#     installed — e.g. Node needs libatomic.so.1, .NET needs libicu. The
+#     install "succeeds" (files extract fine) but the binary then crashes
+#     with "error while loading shared libraries". `ldd` lists every
+#     dependency and marks each missing one as "libX.so => not found"; we
+#     collect ALL of them at once so the user installs everything in a
+#     single command instead of discovering one missing library per re-run.
+# ---------------------------------------------------------------------------
+# Map a missing shared-library filename to the most likely system package
+# name(s). Best-effort: exact names for the libs this toolchain actually
+# needs; anything else falls back to the lib's base name (which matches the
+# RHEL package name in the common cases).
+lib_pkg_hint() {
+  case "$1" in
+    libatomic.so*)                          echo "libatomic" ;;
+    libicu*.so*)                            echo "libicu" ;;
+    libstdc++.so*)                          echo "libstdc++" ;;
+    libgcc_s.so*)                           echo "libgcc" ;;
+    libz.so*)                               echo "zlib" ;;
+    libnss3.so*|libnspr4.so*|libplc4.so*|libplds4.so*) echo "nss nspr" ;;
+    *)                                      echo "${1%%.so*}" ;;
+  esac
+}
+
+# check_shared_libs <binary> <label>
+#   Prints a clear, actionable error listing EVERY missing shared library
+#   (with the distro package to install) and returns 1 if any are missing.
+#   Returns 0 when all dependencies resolve, or when ldd is unavailable
+#   (e.g. macOS) — the binary-run check still catches real failures there.
+check_shared_libs() {
+  local bin="$1" label="$2"
+  command -v ldd >/dev/null 2>&1 || return 0
+  local -a missing=()
+  local line lib
+  while IFS= read -r line; do
+    [[ "$line" == *"not found"* ]] || continue
+    lib="$(printf '%s' "$line" | awk '{print $1}')"
+    [[ -n "$lib" ]] && missing+=("$lib")
+  done < <(ldd "$bin" 2>/dev/null)
+  [[ ${#missing[@]} -gt 0 ]] || return 0
+  local allpkgs="" p
+  for lib in "${missing[@]}"; do
+    for p in $(lib_pkg_hint "$lib"); do
+      case " $allpkgs " in *" $p "*) ;; *) allpkgs+="${allpkgs:+ }$p" ;; esac
+    done
+  done
+  ERR "$label cannot run — missing system shared libraries: ${missing[*]}"
+  ERR "This is a missing SYSTEM library (typical on minimal RHEL/Alma/Rocky base images), not a toolchain bug."
+  ERR "Install them, then re-run setup:"
+  ERR "  RHEL/Fedora/Alma/Rocky:  sudo dnf install ${allpkgs}"
+  ERR "  Debian/Ubuntu:           sudo apt install ${allpkgs}"
+  return 1
+}
+
+# ---------------------------------------------------------------------------
 # 3. .NET 10 SDK  (via official dotnet-install.sh, installed into <toolchain>/dotnet)
 # ---------------------------------------------------------------------------
 install_dotnet() {
@@ -260,7 +317,21 @@ install_dotnet() {
       --channel "${DOTNET_CHANNEL:-10.0}" \
       --arch "$ARCH" \
       --install-dir "$dest"
-  OK ".NET SDK installed: $( "$dest/dotnet" --version )"
+  # Verify the SDK actually RUNS (not just that files were extracted). A common
+  # failure on minimal Linux distros is a missing ICU library, which makes
+  # `dotnet --version` crash with "Couldn't find a valid ICU package" — the
+  # install "succeeds" but the SDK is unusable. Fail loudly instead of
+  # printing an empty "[ ok ] .NET SDK installed:".
+  check_shared_libs "$dest/dotnet" ".NET SDK" || return 1
+  local dv
+  dv="$( "$dest/dotnet" --version 2>&1 )" || {
+    ERR ".NET SDK installed but cannot run: $dv"
+    ERR "On minimal Linux distros this is usually a missing ICU library."
+    ERR "Fix: install libicu (RHEL/Fedora: 'sudo dnf install libicu';"
+    ERR "     Debian/Ubuntu: 'sudo apt install libicu-dev'), then re-run setup."
+    return 1; }
+  [[ -n "$dv" ]] || { ERR ".NET SDK installed but '--version' returned empty output"; return 1; }
+  OK ".NET SDK installed: $dv"
 }
 
 # ---------------------------------------------------------------------------
@@ -351,50 +422,72 @@ install_node() {
   else
     LOG "Resolving latest stable Node.js version from nodejs.org..."
     local njson; njson="$(mktemp)"
-    curl -fsSL https://nodejs.org/dist/index.json -o "$njson"
+    # `|| { ERR ...; return 1; }`: under `set -euo pipefail` a failed curl here
+    # would otherwise abort the whole script SILENTLY (no error shown), which
+    # looks like the script just "stopped" after this log line.
+    curl -fsSL https://nodejs.org/dist/index.json -o "$njson" || {
+      ERR "Failed to download https://nodejs.org/dist/index.json (network/proxy issue?)"
+      ERR "Tip: pin a version instead with:  NODE_VERSION=26.15.1 bash toolchain/setup.sh node"
+      rm -f "$njson"; return 1; }
     # Prefer the newest STABLE entry (lts != false); index.json may list
     # pre-releases first. Fall back to the first entry if none is stable.
+    # `|| true` on each grep: under pipefail a no-match grep would abort the
+    # script before the friendly error below could fire.
+    # NOTE: strip BOTH the `"version":` prefix AND the surrounding quotes,
+    # otherwise $ver ends up as `"v26.15.1"` (with quotes) and the download
+    # URL becomes .../dist/"v26.15.1"/... which 404s.
     ver="$(tr '}' '\n' < "$njson" | grep -E '"lts":"[^f]' \
-           | grep -oE '"version":"v[0-9.]+"' | head -1 | sed 's/"version"://')"
-    [[ -n "$ver" ]] || ver="$(grep -oE '"version":"v[0-9.]+"' "$njson" | head -1 | sed 's/"version"://')"
+           | grep -oE '"version":"v[0-9.]+"' | head -1 | sed 's/"version":"//;s/"$//' || true)"
+    [[ -n "$ver" ]] || ver="$(grep -oE '"version":"v[0-9.]+"' "$njson" | head -1 | sed 's/"version":"//;s/"$//' || true)"
     rm -f "$njson"
-    [[ -n "$ver" ]] || { ERR "Could not resolve latest Node version"; return 1; }
+    [[ -n "$ver" ]] || { ERR "Could not resolve latest Node version from index.json"; return 1; }
   fi
   LOG "Installing Node.js $ver -> $dest"
   # FORCE: remove the previous install first so no stale Node builds linger.
   [[ "${FORCE:-0}" == "1" ]] && rm -rf "$dest"
-  local url="https://nodejs.org/dist/${ver}/node-${ver}-${OS}-${ARCH}.tar.xz"
   local tmp; tmp="$(mktemp -d)"
   mkdir -p "$dest"
-  if ! curl -fsSL "$url" -o "$tmp/node.tar.xz"; then
-    # Fallback: some very new builds only ship .tar.gz
-    url="https://nodejs.org/dist/${ver}/node-${ver}-${OS}-${ARCH}.tar.gz"
-    curl -fsSL "$url" -o "$tmp/node.tar.gz"
+  # Download using the SAME filename the rest of this function expects.
+  # BUG FIX (previous versions): the archive was saved as "$tmp/node.tar.xz"
+  # but the SHA-256 step and the tar step looked for "$tmp/node-${ver}-${OS}-${ARCH}.tar.xz"
+  # — two different names. The download succeeded, yet sha256_of then failed
+  # with "No such file or directory" even though the URL was perfectly valid.
+  # Using one consistent local name ($dl) for download / checksum / extract
+  # removes that whole class of mismatch.
+  local ext dl
+  ext="tar.xz"
+  dl="node-${ver}-${OS}-${ARCH}.tar.xz"
+  if ! curl -fsSL "https://nodejs.org/dist/${ver}/${dl}" -o "$tmp/$dl"; then
+    WARN ".tar.xz not available for $ver — trying .tar.gz fallback"
+    ext="tar.gz"
+    dl="node-${ver}-${OS}-${ARCH}.tar.gz"
+    curl -fsSL "https://nodejs.org/dist/${ver}/${dl}" -o "$tmp/$dl" || {
+      ERR "Failed to download Node.js $ver for ${OS}-${ARCH} (tried .tar.xz and .tar.gz)"
+      ERR "Check: https://nodejs.org/dist/${ver}/"
+      rm -rf "$tmp"; return 1; }
   fi
   # Verify against the official SHASUMS256.txt (best effort: warn if the
   # checksum file itself cannot be fetched).
-  local fname
-  if [[ -f "$tmp/node.tar.xz" ]]; then fname="node-${ver}-${OS}-${ARCH}.tar.xz"; else fname="node-${ver}-${OS}-${ARCH}.tar.gz"; fi
   if curl -fsSL "https://nodejs.org/dist/${ver}/SHASUMS256.txt" -o "$tmp/SHASUMS256.txt"; then
     local expected_sha actual_sha
-    expected_sha="$(awk -v f="$fname" '$2 == f {print $1}' "$tmp/SHASUMS256.txt" | head -1)"
+    expected_sha="$(awk -v f="$dl" '$2 == f {print $1}' "$tmp/SHASUMS256.txt" | head -1)"
     if [[ -n "$expected_sha" ]]; then
-      actual_sha="$(sha256_of "$tmp/$fname")"
+      actual_sha="$(sha256_of "$tmp/$dl")"
       if [[ "$actual_sha" != "$expected_sha" ]]; then
         ERR "Node.js SHA-256 mismatch (expected $expected_sha, got $actual_sha)"
         rm -rf "$tmp"; return 1
       fi
       OK "Node.js SHA-256 verified"
     else
-      WARN "No checksum entry for $fname — skipping Node.js SHA-256 verification"
+      WARN "No checksum entry for $dl — skipping Node.js SHA-256 verification"
     fi
   else
     WARN "Could not fetch SHASUMS256.txt — skipping Node.js SHA-256 verification"
   fi
-  if [[ -f "$tmp/node.tar.xz" ]]; then
-    tar -xJf "$tmp/node.tar.xz" -C "$dest"
+  if [[ "$ext" == "tar.xz" ]]; then
+    tar -xJf "$tmp/$dl" -C "$dest"
   else
-    tar -xzf "$tmp/node.tar.gz" -C "$dest"
+    tar -xzf "$tmp/$dl" -C "$dest"
   fi
   local dir="" d base
   for d in "$dest"/*; do
@@ -408,7 +501,21 @@ install_node() {
   [[ -n "$dir" ]] || { ERR "Node.js extraction layout unexpected in $dest"; ls -1 "$dest"; return 1; }
   rm -rf "$dest/current" && ln -s "$dir" "$dest/current"
   rm -rf "$tmp"
-  OK "Node.js installed: $( "$dest/current/bin/node" --version ) (npm $( "$dest/current/bin/npm" --version ))"
+  # Verify the binaries actually run (not just that files were extracted).
+  # check_shared_libs lists EVERY missing system library at once (e.g.
+  # libatomic.so.1 on minimal RHEL) so the user installs them all in one go.
+  check_shared_libs "$dest/current/bin/node" "Node.js" || return 1
+  local nv npmv
+  nv="$( "$dest/current/bin/node" --version 2>&1 )" || {
+    ERR "Node.js installed but cannot run: $nv"; return 1; }
+  # npm/npx/corepack are shell scripts with a `#!/usr/bin/env node` shebang,
+  # so they resolve `node` via PATH. The toolchain bin dir is NOT on PATH
+  # during setup, so `npm --version` would fail with
+  # "/usr/bin/env: 'node': No such file or directory". Prepend the bin dir
+  # just for this invocation so `env node` finds OUR node.
+  npmv="$( PATH="$dest/current/bin:$PATH" "$dest/current/bin/npm" --version 2>&1 )" || {
+    ERR "Node.js installed but npm cannot run: $npmv"; return 1; }
+  OK "Node.js installed: $nv (npm $npmv)"
 }
 
 # ---------------------------------------------------------------------------

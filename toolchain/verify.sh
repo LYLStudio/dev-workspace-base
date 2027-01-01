@@ -126,7 +126,8 @@ if [[ " ${SELECTED[*]} " == *" node "* ]]; then
   # --- Node.js ---
   if [[ -x "$TOOLS_DIR/node/current/bin/node" ]]; then
     out="$("$TOOLS_DIR/node/current/bin/node" --version 2>&1)"
-    npmv="$("$TOOLS_DIR/node/current/bin/npm" --version 2>&1)"
+    # npm is a `#!/usr/bin/env node` script — needs the bin dir on PATH.
+    npmv="$( PATH="$TOOLS_DIR/node/current/bin:$PATH" "$TOOLS_DIR/node/current/bin/npm" --version 2>&1 )"
     report "Node.js" 0 "$out (npm $npmv)"
   else
     report "Node.js" 1 "not installed (run: bash toolchain/setup.sh node)"

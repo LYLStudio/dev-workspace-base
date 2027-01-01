@@ -164,6 +164,11 @@ uv python list            # 列出 uv 已管理的 Python 版本
 `~/.devtoolchain/python/` 下，隨時切換。VS Code 端若切換 venv 後語言伺服器未跟著更新，
 執行 `Python: Select Interpreter` 重新選取 `~/.devtoolchain/python/current/bin/python` 即可。
 
+**提示符號會顯示目前 venv**：啟用後終端機提示符號會加上 `(<venv名稱>)` 前綴
+（例如 `(.venv)`、`(myproj)`），一眼看出目前在哪個虛擬環境；`venvswitch` 會即時更新前綴，
+`deactivate` 會完整還原原來的提示符號。此行為只在 `PS1`／`$Prompt` 已設定時生效，
+不影響使用自訂 prompt 工具（starship、oh-my-zsh 等）或非互動式 shell。
+
 ## 版本鎖定與升級
 
 所有版本都由 `setup.sh` 在安裝時解析並記錄在 `~/.devtoolchain/versions.txt`：

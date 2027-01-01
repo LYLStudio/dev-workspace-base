@@ -39,9 +39,13 @@ deactivate() {
     PATH="${PATH//$_PC_TOOLS\/uv\/bin\///}"
     PATH="${PATH//$_PC_TOOLS\/python\/current\/bin\///}"
   fi
-  unset JAVA_HOME DOTNET_ROOT VIRTUAL_ENV UV_PYTHON_INSTALL_DIR _PC_TOOLS _PC_ORIG_PATH
+  # Restore the prompt captured at activation time (venv prefix).
+  if [[ -n "${_PC_ORIG_PS1:-}" ]]; then
+    PS1="$_PC_ORIG_PS1"
+  fi
+  unset JAVA_HOME DOTNET_ROOT VIRTUAL_ENV UV_PYTHON_INSTALL_DIR _PC_TOOLS _PC_ORIG_PATH _PC_ORIG_PS1
   export PATH
-  unset -f deactivate venvnew venvlist venvswitch 2>/dev/null || true
+  unset -f deactivate venvnew venvlist venvswitch _pc_venv_name 2>/dev/null || true
   echo "Portable toolchain deactivated."
 }
 
@@ -88,6 +92,23 @@ if [[ -d "$_PC_TOOLS/python/current" ]]; then
   export PATH="$_PC_TOOLS/python/current/bin:$PATH"
 fi
 
+# --- Python venv prompt prefix (cosmetic; restored on deactivate) --------
+# Prepend "(<venvname>) " to PS1 so the active venv is visible at a glance.
+# Only touches PS1 if it is already set (leaves PROMPT_COMMAND-based prompts
+# and non-interactive shells alone); deactivate() restores it exactly.
+_pc_venv_name() {
+  local link="$_PC_TOOLS/python/current"
+  if [[ -L "$link" ]]; then
+    basename "$(readlink "$link" 2>/dev/null || echo .venv)"
+  else
+    echo ".venv"
+  fi
+}
+if [[ -d "$_PC_TOOLS/python/current" && -n "${PS1:-}" ]]; then
+  _PC_ORIG_PS1="$PS1"
+  PS1="($(_pc_venv_name)) $PS1"
+fi
+
 # --- Python virtualenv helpers -------------------------------------------
 # All venvs live under ~/.devtoolchain/python/<name>. `current` is a symlink
 # to the active one. Switching is instant: it just re-points the symlink and
@@ -121,6 +142,16 @@ venvswitch() {  # venvswitch <name>
   # Put this venv's bin first (drop any stale venv bins we added).
   PATH="${PATH//$_PC_TOOLS\/python\/current\/bin\///}"
   export PATH="$_PC_TOOLS/python/current/bin:$PATH"
+  # Refresh the prompt prefix to the new venv name (rebuild from the saved
+  # original so repeated switches never stack prefixes).
+  if [[ -n "${PS1:-}" ]]; then
+    if [[ -n "${_PC_ORIG_PS1:-}" ]]; then
+      PS1="($name) $_PC_ORIG_PS1"
+    else
+      _PC_ORIG_PS1="$PS1"
+      PS1="($name) $PS1"
+    fi
+  fi
   echo "[venv] switched to: $name  ($( "$venv/bin/python" --version 2>&1 ))"
 }
 

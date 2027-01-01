@@ -143,6 +143,16 @@ function venvswitch {
     # Put this venv's Scripts first (drop any stale venv bins we added).
     $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -ne (Join-Path $PC_TOOLS 'python\current\Scripts') }) -join ';'
     $env:PATH = (Join-Path $venv 'Scripts') + ';' + $env:PATH
+    # Refresh the prompt prefix to the new venv name (rebuild from the saved
+    # original so repeated switches never stack prefixes).
+    if ($Prompt -is [string] -and $Prompt.Length -gt 0) {
+        if ($script:_PC_ORIG_PROMPT) {
+            $Prompt = "($Name) $script:_PC_ORIG_PROMPT"
+        } else {
+            $script:_PC_ORIG_PROMPT = $Prompt
+            $Prompt = "($Name) $Prompt"
+        }
+    }
     $pv = & $venvPy --version 2>&1
     Write-Host "[venv] switched to: $Name  ($pv)"
 }
@@ -182,12 +192,27 @@ function deactivate {
             Remove-Item "Env:$n" -ErrorAction SilentlyContinue
         }
     }
+    # Restore the prompt captured at activation time (venv prefix).
+    if ($script:_PC_ORIG_PROMPT) {
+        $Prompt = $script:_PC_ORIG_PROMPT
+    }
+    Remove-Item Variable:_PC_ORIG_PROMPT -Scope Script -ErrorAction SilentlyContinue
     Remove-Item Function:deactivate -ErrorAction SilentlyContinue
     Remove-Item Function:venvnew -ErrorAction SilentlyContinue
     Remove-Item Function:venvlist -ErrorAction SilentlyContinue
     Remove-Item Function:venvswitch -ErrorAction SilentlyContinue
     Remove-Item Function:Get-ActiveVenvName -ErrorAction SilentlyContinue
     Write-Host 'Portable toolchain deactivated.'
+}
+
+# --- Python venv prompt prefix (cosmetic; restored on deactivate) --------
+# Prepend "(<venvname>) " to $Prompt so the active venv is visible at a glance.
+# Only touches $Prompt if it is a non-empty string (leaves custom `prompt`
+# functions and non-interactive sessions alone); deactivate restores it.
+$pyCurrentPrompt = Join-Path $PC_TOOLS 'python\current'
+if ((Test-Path $pyCurrentPrompt) -and ($Prompt -is [string]) -and ($Prompt.Length -gt 0)) {
+    $script:_PC_ORIG_PROMPT = $Prompt
+    $Prompt = '(' + (Get-ActiveVenvName) + ') ' + $Prompt
 }
 
 Write-Host "Portable toolchain activated from: $PC_TOOLS"
